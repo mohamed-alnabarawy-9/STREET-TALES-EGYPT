@@ -1,0 +1,6 @@
+{
+  "name": "حكاية شارع",
+  "description": "لعبة عالم مفتوح مصرية ثلاثية الأبعاد باللغة العربية تستكشف فيها شوارع مصر وتعيش حياتك اليومية",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
