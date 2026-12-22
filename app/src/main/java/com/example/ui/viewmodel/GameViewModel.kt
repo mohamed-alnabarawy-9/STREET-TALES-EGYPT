@@ -17,6 +17,8 @@ import com.example.data.model.GameUiState
 import com.example.data.model.GraphicsQuality
 import com.example.data.model.HudToast
 import com.example.data.model.InGameModal
+import com.example.data.model.IncomingCall
+import com.example.data.model.InteractType
 import com.example.data.model.JobType
 import com.example.data.model.NpcActivity
 import com.example.data.model.NpcEntity
@@ -78,6 +80,11 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     private var toastClearTimer = 0f
     private var autoSaveTimer = 0f
     private var proactiveMsgDay = 1
+    private var playTimeSeconds = 0f
+    private var hasTriggeredIntroCall = false
+    private var loadingJob: Job? = null
+    private var stealAttempts = mutableMapOf<String, Int>()
+    @Volatile private var isGlReady = false
 
     // Internal mutable working copy updated on GL thread & pushed cleanly to StateFlow
     @Volatile var liveState: GameUiState = _uiState.value
@@ -89,14 +96,107 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                 updateState { it.copy(hasSavedGame = has) }
             }
         }
-        viewModelScope.launch(Dispatchers.IO) {
-            val savedSettings = saveRepo.loadSettings()
+        startInitialBootSequence()
+        startAudioDelayed(700L)
+    }
+
+    fun markGlReady() {
+        isGlReady = true
+    }
+
+    private fun startInitialBootSequence() {
+        loadingJob?.cancel()
+        loadingJob = viewModelScope.launch {
+            updateState {
+                it.copy(
+                    screen = GameScreen.LOADING,
+                    loadingProgress = 0.12f,
+                    loadingStageLabel = "جارٍ فحص الإعدادات والملف الشخصي..."
+                )
+            }
+            val savedSettings = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                saveRepo.loadSettings()
+            }
+            val snap = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                saveRepo.loadSnapshot()
+            }
             if (savedSettings != null) {
                 audioEngine.settings = savedSettings
                 updateState { it.copy(settings = savedSettings) }
             }
+
+            // First launch requirement: ask for player's name BEFORE loading & Title Screen!
+            if (snap == null || !snap.player.appearance.hasEnteredName) {
+                updateState {
+                    it.copy(
+                        screen = GameScreen.NAME_INPUT,
+                        activeModal = InGameModal.NONE,
+                        hasSavedGame = snap != null
+                    )
+                }
+                return@launch
+            }
+
+            // Returning player: finish loading ALL assets before revealing Title Screen
+            val restoredAppearance = snap.player.appearance
+            updateState {
+                it.copy(
+                    player = it.player.copy(appearance = restoredAppearance),
+                    hasSavedGame = true
+                )
+            }
+            loadAllAssetsAndOpenTitle(restoredAppearance)
         }
-        startAudioDelayed(600L)
+    }
+
+    private suspend fun loadAllAssetsAndOpenTitle(appearance: PlayerAppearance) {
+        updateState {
+            it.copy(
+                screen = GameScreen.LOADING,
+                activeModal = InGameModal.NONE,
+                loadingProgress = 0.25f,
+                loadingStageLabel = "جارٍ تهيئة خريطة القاهرة والجيزة والغربية..."
+            )
+        }
+        delay(280L)
+        val worldVehicles = EgyptianWorldData.initialVehicles()
+        updateState {
+            it.copy(
+                loadingProgress = 0.50f,
+                loadingStageLabel = "جارٍ تجهيز الشخصيات والملابس والمركبات (${worldVehicles.size})..."
+            )
+        }
+        val worldNpcs = EgyptianWorldData.initialNpcs()
+        val worldProps = EgyptianWorldData.initialProperties()
+        delay(280L)
+        updateState {
+            it.copy(
+                loadingProgress = 0.76f,
+                loadingStageLabel = "جارٍ تحميل المجسمات والإضاءة والصوت..."
+            )
+        }
+        // Wait briefly for GL context resources to complete staggered initialization
+        var waitedMs = 0L
+        while (!isGlReady && waitedMs < 2400L) {
+            delay(80L)
+            waitedMs += 80L
+        }
+        updateState {
+            it.copy(
+                vehicles = worldVehicles,
+                npcs = worldNpcs,
+                properties = worldProps,
+                loadingProgress = 0.96f,
+                loadingStageLabel = "أهلاً بك يا ${appearance.name} — اكتمل تجهيز العالم!"
+            )
+        }
+        delay(240L)
+        updateState {
+            it.copy(
+                screen = GameScreen.TITLE,
+                loadingProgress = 1f
+            )
+        }
     }
 
     fun startAudioDelayed(delayMs: Long = 500L) {
@@ -121,37 +221,138 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun startNewGame() {
-        viewModelScope.launch(Dispatchers.IO) {
-            saveRepo.clearAllProgress()
+        val appearance = liveState.player.appearance
+        if (!appearance.hasEnteredName) {
+            updateState { it.copy(screen = GameScreen.NAME_INPUT, activeModal = InGameModal.NONE) }
+            return
         }
-        val freshPlayer = PlayerState(
-            x = -2f, y = 0f, z = 29f, yaw = 0.25f,
-            cash = 1800,
-            appearance = liveState.player.appearance
+        launchFreshWorld(appearance)
+    }
+
+    fun submitPlayerName(name: String) {
+        val trimmed = name.trim().ifEmpty { "أحمد" }
+        val updatedAppearance = liveState.player.appearance.copy(
+            name = trimmed,
+            hasEnteredName = true
         )
-        updateState {
-            GameUiState(
-                screen = GameScreen.PLAYING,
-                player = freshPlayer,
-                vehicles = EgyptianWorldData.initialVehicles(),
-                npcs = EgyptianWorldData.initialNpcs(),
-                properties = EgyptianWorldData.initialProperties(),
-                messages = EgyptianWorldData.initialMessages(),
-                settings = it.settings,
-                hasSavedGame = false,
-                toast = HudToast("أهلاً بيك في حكاية شارع! استكشف حي الحسين وقهوة البركة")
-            )
+        updateState { it.copy(player = it.player.copy(appearance = updatedAppearance)) }
+        // Persist name immediately, then run full asset loading before revealing Title Screen!
+        loadingJob?.cancel()
+        loadingJob = viewModelScope.launch {
+            val snap = liveState
+            kotlinx.coroutines.withContext(Dispatchers.IO) {
+                saveRepo.saveFullState(
+                    player = snap.player,
+                    calendar = snap.calendar,
+                    npcs = snap.npcs,
+                    properties = snap.properties,
+                    ownedFurniture = snap.ownedFurniture,
+                    messages = snap.messages,
+                    settings = snap.settings,
+                    policeReports = snap.policeReports,
+                    cctvRecordings = snap.cctvRecordings,
+                    detention = snap.detention,
+                    wantedStatus = snap.wantedStatus,
+                    vehicleStatesCsv = GameSaveRepository.serializeVehicleStates(snap.vehicles)
+                )
+            }
+            loadAllAssetsAndOpenTitle(updatedAppearance)
         }
-        toastClearTimer = 4.5f
-        saveProgress()
+    }
+
+    private fun launchFreshWorld(appearance: PlayerAppearance) {
+        loadingJob?.cancel()
+        loadingJob = viewModelScope.launch {
+            updateState {
+                it.copy(
+                    screen = GameScreen.LOADING,
+                    activeModal = InGameModal.NONE,
+                    loadingProgress = 0.15f,
+                    loadingStageLabel = "جارٍ تهيئة البيانات وحذف الحفظ السابق..."
+                )
+            }
+            viewModelScope.launch(Dispatchers.IO) {
+                saveRepo.clearAllProgress()
+            }
+            delay(260L)
+            updateState {
+                it.copy(
+                    loadingProgress = 0.42f,
+                    loadingStageLabel = "جارٍ تحميل شوارع القاهرة والجيزة والغربية..."
+                )
+            }
+            val freshVehicles = EgyptianWorldData.initialVehicles()
+            delay(260L)
+            updateState {
+                it.copy(
+                    loadingProgress = 0.72f,
+                    loadingStageLabel = "جارٍ تجهيز الشخصيات وقهوة البركة والمركبات..."
+                )
+            }
+            val freshNpcs = EgyptianWorldData.initialNpcs()
+            val freshProps = EgyptianWorldData.initialProperties()
+            val freshMsgs = EgyptianWorldData.initialMessages()
+            delay(260L)
+            updateState {
+                it.copy(
+                    loadingProgress = 0.94f,
+                    loadingStageLabel = "أهلاً بك يا ${appearance.name} — جارٍ دخول الشارع..."
+                )
+            }
+            delay(220L)
+
+            playTimeSeconds = 0f
+            hasTriggeredIntroCall = false
+            stealAttempts.clear()
+            val freshPlayer = PlayerState(
+                x = -2f, y = 0f, z = 29f, yaw = 0.25f,
+                cash = 1800,
+                appearance = appearance
+            )
+            updateState {
+                GameUiState(
+                    screen = GameScreen.PLAYING,
+                    player = freshPlayer,
+                    vehicles = freshVehicles,
+                    npcs = freshNpcs,
+                    properties = freshProps,
+                    messages = freshMsgs,
+                    settings = it.settings,
+                    hasSavedGame = false,
+                    loadingProgress = 1f,
+                    toast = HudToast("نورت حكاية شارع يا ${appearance.name}! استكشف القاهرة والجيزة والغربية")
+                )
+            }
+            toastClearTimer = 4.5f
+            saveProgress()
+        }
     }
 
     fun continueSavedGame() {
-        viewModelScope.launch(Dispatchers.IO) {
-            val snap = saveRepo.loadSnapshot() ?: run {
+        loadingJob?.cancel()
+        loadingJob = viewModelScope.launch {
+            updateState {
+                it.copy(
+                    screen = GameScreen.LOADING,
+                    activeModal = InGameModal.NONE,
+                    loadingProgress = 0.18f,
+                    loadingStageLabel = "جارٍ قراءة ملف الحفظ المحلي..."
+                )
+            }
+            val snap = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                saveRepo.loadSnapshot()
+            }
+            if (snap == null) {
                 startNewGame()
                 return@launch
             }
+            updateState {
+                it.copy(
+                    loadingProgress = 0.50f,
+                    loadingStageLabel = "جارٍ استعادة الشخصيات والعلاقات والممتلكات..."
+                )
+            }
+            delay(200L)
             val mergedNpcs = EgyptianWorldData.initialNpcs().map { base ->
                 val ov = snap.npcOverrides[base.id] ?: return@map base
                 base.copy(
@@ -172,6 +373,23 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                     hiredWorkers = snap.hiredWorkersMap[p.id] ?: 0
                 )
             }
+            val mergedVehicles = EgyptianWorldData.initialVehicles().map { base ->
+                val saved = snap.vehicleStates[base.id] ?: return@map base
+                base.copy(
+                    x = saved.x,
+                    z = saved.z,
+                    yaw = saved.yaw,
+                    damageLevel = saved.damageLevel.coerceIn(0f, 1f),
+                    isPlayerOwned = base.isPlayerOwned || saved.isPlayerOwned
+                )
+            }
+            updateState {
+                it.copy(
+                    loadingProgress = 0.82f,
+                    loadingStageLabel = "جارٍ استعادة المركبات وحالة الشوارع..."
+                )
+            }
+            delay(200L)
             val restoredSettings = snap.settings ?: liveState.settings
             audioEngine.settings = restoredSettings
             val restoredPlayer = if (snap.detention.isDetained) {
@@ -179,24 +397,40 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                     x = EgyptianWorldData.POLICE_STATION_X,
                     z = EgyptianWorldData.POLICE_STATION_Z,
                     isInsideHome = false,
+                    isInsideCafe = false,
+                    isSitting = false,
+                    seatedChairId = null,
                     currentVehicleId = null,
                     speed = 0f,
                     currentDistrict = District.POLICE_STATION_CELL
                 )
             } else {
-                snap.player
+                snap.player.copy(
+                    isSitting = false,
+                    seatedChairId = null,
+                    currentDistrict = EgyptianWorldData.resolveDistrict(
+                        snap.player.x,
+                        snap.player.z,
+                        isInsideHome = snap.player.isInsideHome,
+                        isDetained = false,
+                        isInsideCafe = snap.player.isInsideCafe
+                    )
+                )
             }
             val restoreToast = if (snap.detention.isDetained) {
                 "تم استعادة حالتك: ما زلت محتجزًا (${snap.detention.remainingSeconds.toInt()} ث متبقية)"
             } else {
-                "تم استعادة حفظك بنجاح! نورت الشارع من تاني"
+                "أهلاً برجوعك يا ${restoredPlayer.appearance.name}! نورت الشارع من تاني"
             }
+            hasTriggeredIntroCall = true
+            playTimeSeconds = 0f
             updateState {
                 it.copy(
                     screen = GameScreen.PLAYING,
                     activeModal = InGameModal.NONE,
                     player = restoredPlayer,
                     calendar = snap.calendar,
+                    vehicles = mergedVehicles,
                     npcs = mergedNpcs,
                     properties = mergedProps,
                     ownedFurniture = snap.ownedFurniture,
@@ -208,6 +442,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                     pursuingOfficerId = null,
                     pursuitWarning = if (snap.wantedStatus != WantedStatus.CLEAR && !snap.detention.isDetained) snap.wantedStatus.arabicLabel else null,
                     settings = restoredSettings,
+                    loadingProgress = 1f,
                     toast = HudToast(restoreToast)
                 )
             }
@@ -219,6 +454,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         val s = liveState
         if (s.isSaving) return
         updateState { it.copy(isSaving = true) }
+        val vehCsv = GameSaveRepository.serializeVehicleStates(s.vehicles)
         viewModelScope.launch(Dispatchers.IO) {
             saveRepo.saveFullState(
                 player = s.player,
@@ -231,7 +467,8 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                 policeReports = s.policeReports,
                 cctvRecordings = s.cctvRecordings,
                 detention = s.detention,
-                wantedStatus = s.wantedStatus
+                wantedStatus = s.wantedStatus,
+                vehicleStatesCsv = vehCsv
             )
             updateState {
                 it.copy(
@@ -268,6 +505,30 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         var wantedStatus = st.wantedStatus
         var pursuingOfficerId = st.pursuingOfficerId
         var pursuitWarning = st.pursuitWarning
+        var activeCall = st.activeCall
+
+        // Tick contextual animation timers
+        if (player.doorAnimTimer > 0f || player.talkAnimTimer > 0f) {
+            player = player.copy(
+                doorAnimTimer = (player.doorAnimTimer - dt).coerceAtLeast(0f),
+                talkAnimTimer = (player.talkAnimTimer - dt).coerceAtLeast(0f)
+            )
+        }
+
+        // Trigger a contextual incoming phone call shortly after entering the street
+        playTimeSeconds += dt
+        if (!hasTriggeredIntroCall && !detention.isDetained && activeCall == null && playTimeSeconds >= 10f) {
+            hasTriggeredIntroCall = true
+            val pName = player.appearance.name
+            activeCall = IncomingCall(
+                id = "call_intro_${System.currentTimeMillis()}",
+                callerId = "npc_youssef",
+                callerName = "يوسف",
+                callerRole = "صاحبك المقرب",
+                message = "ألو يا $pName! إزيك يا صاحبي؟ أنا مستنيك في قهوة البركة علشان نشرب شاي بالنعناع، وبعدها ممكن تشتغل مع طارق توصيل للجيزة أو طنطا!",
+                actionHint = "cafe_invite"
+            )
+        }
 
         // Sync audio engine
         val curVeh = player.currentVehicleId?.let { vid -> vehicles.firstOrNull { it.id == vid } }
@@ -338,12 +599,15 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
-        // Player fatigue slowly builds when awake (faster late at night!)
-        val fatigueRate = if (newCal.hour in 0f..5f) 0.48f else 0.14f
-        player = player.copy(
-            fatigue = (player.fatigue + fatigueRate * dt).coerceIn(0f, 100f),
-            energy = (100f - player.fatigue).coerceIn(0f, 100f)
-        )
+        // Player fatigue slowly builds when awake, or gently recovers while sitting on a chair!
+        if (player.isSitting) {
+            val newFat = (player.fatigue - 2.6f * dt).coerceIn(0f, 100f)
+            player = player.copy(fatigue = newFat, energy = (100f - newFat).coerceIn(0f, 100f))
+        } else {
+            val fatigueRate = if (newCal.hour in 0f..5f) 0.48f else 0.14f
+            val newFat = (player.fatigue + fatigueRate * dt).coerceIn(0f, 100f)
+            player = player.copy(fatigue = newFat, energy = (100f - newFat).coerceIn(0f, 100f))
+        }
 
         // Detention mode: keep player in Police Station holding cell and count down sentence
         if (detention.isDetained) {
@@ -380,18 +644,25 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             // Move active player vehicle OR on-foot player
             if (curVeh != null) {
-                val (updatedV, collided) = VehiclePhysicsSystem.updatePlayerVehicle(
+                val res = VehiclePhysicsSystem.updatePlayerVehicleDetailed(
                     curVeh, driveThrottle, driveSteer, driveHandbrake, newCal.isNight, dt
                 )
+                val updatedV = res.vehicle
                 vehicles = vehicles.map { if (it.id == updatedV.id) updatedV else it }
                 player = player.copy(
                     x = updatedV.x,
                     z = updatedV.z,
                     yaw = updatedV.yaw,
                     speed = abs(updatedV.speed),
-                    currentDistrict = EgyptianWorldData.resolveDistrict(updatedV.x, updatedV.z, false)
+                    currentDistrict = EgyptianWorldData.resolveDistrict(updatedV.x, updatedV.z, isInsideHome = false, isDetained = false, isInsideCafe = false)
                 )
-                if (collided && abs(curVeh.speed) > 9.5f) {
+                if (res.blockedNarrowAlley) {
+                    toast = HudToast("هذا الزقاق ضيق ولا يسمح بدخول المركبات العريضة!")
+                    toastClearTimer = 2.6f
+                } else if (res.blockedWater) {
+                    toast = HudToast("احذر! طريق كوبري النيل فقط للعبور للغربية")
+                    toastClearTimer = 2.6f
+                } else if (res.collided && res.impactSpeed > 9.5f) {
                     val eval = PoliceInvestigationSystem.evaluateCrime(
                         crime = CrimeType.RECKLESS_DRIVING,
                         crimeX = updatedV.x,
@@ -415,7 +686,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                         if (eval.witnessedByPoliceId != null || eval.witnessedByCivilians.isNotEmpty() || eval.capturedByCameras.isNotEmpty())
                             eval.feedbackMessage
                         else
-                            "خلي بالك من المباني والرصيف!"
+                            "خلي بالك من المباني والرصيف! (${(updatedV.damageLevel * 100).toInt()}% ضرر)"
                     )
                     toastClearTimer = 3.0f
                 }
@@ -424,13 +695,21 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
-        // Update AI Traffic smoothly
-        vehicles = vehicles.map { v ->
-            if (v.isAiTraffic && v.id != player.currentVehicleId) {
-                VehiclePhysicsSystem.updateAiTraffic(v, player.x, player.z, newCal.isNight, dt)
+        // Update AI Traffic smoothly with lane following distance, pedestrian yielding & door animation
+        val prevVehicles = vehicles
+        vehicles = prevVehicles.map { v ->
+            val targetDoor = if (v.doorOpen) 1f else 0f
+            val newDoorProg = if (abs(v.doorOpenProgress - targetDoor) < 0.01f) {
+                targetDoor
+            } else {
+                v.doorOpenProgress + (targetDoor - v.doorOpenProgress) * (dt * 6f).coerceAtMost(1f)
+            }
+            val updated = if (v.isAiTraffic && v.id != player.currentVehicleId) {
+                VehiclePhysicsSystem.updateAiTrafficSmart(v, prevVehicles, npcs, player.x, player.z, newCal.isNight, dt)
             } else {
                 v.copy(lightsOn = newCal.isNight)
             }
+            updated.copy(doorOpenProgress = newDoorProg)
         }
 
         // Officer pursuit & arrest AI when wanted or pursued (only outside home & not detained)
@@ -469,12 +748,13 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             if (!detention.isDetained) pursuingOfficerId = null
         }
 
-        // Update NPCs (lightweight AI schedule + officer pursuit steering + bubble countdown)
-        npcs = npcs.map { npc ->
+        // Update NPCs (lightweight AI schedule + traffic-aware crossing + socializing + officer pursuit)
+        val prevNpcs = npcs
+        npcs = prevNpcs.map { npc ->
             if (!detention.isDetained && npc.id == pursuingOfficerId && wantedStatus == WantedStatus.BEING_PURSUED) {
                 updatePursuingOfficer(npc, player.x, player.z, dt)
             } else {
-                updateNpc(npc, player.x, player.z, newCal.hour, dt)
+                updateNpc(npc, prevNpcs, vehicles, player.x, player.z, newCal.hour, dt)
             }
         }
 
@@ -506,9 +786,9 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         // Check active Mission target beacon!
-        if (activeMission != null && !player.isInsideHome) {
+        if (activeMission != null && !player.isInsideHome && !player.isInsideCafe) {
             val dist = hypot(player.x - activeMission.targetX, player.z - activeMission.targetZ)
-            if (dist < 5.5f) {
+            if (dist < 6.0f) {
                 if (activeMission.stage == 0 && activeMission.jobType == JobType.DELIVERY) {
                     activeMission = activeMission.copy(
                         stage = 1,
@@ -527,11 +807,21 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                     )
                     toast = HudToast("الراكب ركب معاك! اتجه لوسط البلد")
                     toastClearTimer = 4f
+                } else if (activeMission.stage == 0 && activeMission.jobType == JobType.GIZA_FREIGHT) {
+                    activeMission = activeMission.copy(
+                        stage = 1,
+                        targetX = EgyptianWorldData.GHARBIA_CENTER_X,
+                        targetZ = EgyptianWorldData.GHARBIA_CENTER_Z + 2f,
+                        phaseLabel = "اعبر كوبري النيل ووصّل الشحنة لوسط طنطا (الغربية)"
+                    )
+                    toast = HudToast("استلمت شحنة الجيزة! اتجه الآن شمالًا عبر كوبري النيل للغربية")
+                    toastClearTimer = 4.5f
                 } else {
                     // Complete mission!
                     player = player.copy(
                         cash = player.cash + activeMission.rewardCash,
-                        reputation = (player.reputation + activeMission.rewardRep).coerceAtMost(100)
+                        reputation = (player.reputation + activeMission.rewardRep).coerceAtMost(100),
+                        activeJobType = null
                     )
                     toast = HudToast("أحسنت! خلصت المهمة واستلمت ${activeMission.rewardCash} ج.م")
                     toastClearTimer = 4.5f
@@ -541,10 +831,13 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
-        // Proximity checks for crisp context action buttons!
+        // Proximity checks & crosshair look-at focus resolver!
+        val lookFwdX = -sin(st.cameraYaw)
+        val lookFwdZ = -cos(st.cameraYaw)
+
         var nearbyNpcId: String? = null
-        var bestNpcDist = 4.2f
-        if (!player.isInsideHome && player.currentVehicleId == null) {
+        var bestNpcDist = 4.4f
+        if (!player.isInsideHome && !player.isInsideCafe && player.currentVehicleId == null && !player.isSitting) {
             for (n in npcs) {
                 val d = hypot(player.x - n.x, player.z - n.z)
                 if (d < bestNpcDist) {
@@ -555,8 +848,8 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         var nearbyVehId: String? = null
-        var bestVehDist = 4.8f
-        if (!player.isInsideHome && player.currentVehicleId == null) {
+        var bestVehDist = 5.0f
+        if (!player.isInsideHome && !player.isInsideCafe && player.currentVehicleId == null && !player.isSitting) {
             for (v in vehicles) {
                 if (v.isAiTraffic) continue
                 val d = hypot(player.x - v.x, player.z - v.z)
@@ -567,15 +860,112 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
-        val canEnterHome = !player.isInsideHome && player.currentVehicleId == null &&
-            hypot(player.x - EgyptianWorldData.HOME_DOOR_OUTSIDE_X, player.z - EgyptianWorldData.HOME_DOOR_OUTSIDE_Z) < 4.2f
+        val canEnterHome = !player.isInsideHome && !player.isInsideCafe && player.currentVehicleId == null && !player.isSitting &&
+            hypot(player.x - EgyptianWorldData.HOME_DOOR_OUTSIDE_X, player.z - EgyptianWorldData.HOME_DOOR_OUTSIDE_Z) < 4.4f
         val canExitHome = player.isInsideHome &&
-            hypot(player.x - EgyptianWorldData.HOME_INTERIOR_X, player.z - (EgyptianWorldData.HOME_INTERIOR_Z + EgyptianWorldData.HOME_INTERIOR_HALF_D - 0.8f)) < 2.8f
+            hypot(player.x - EgyptianWorldData.HOME_INTERIOR_X, player.z - (EgyptianWorldData.HOME_INTERIOR_Z + EgyptianWorldData.HOME_INTERIOR_HALF_D - 0.8f)) < 3.0f
 
-        val interactionLabel = when {
+        val canEnterCafe = !player.isInsideHome && !player.isInsideCafe && player.currentVehicleId == null && !player.isSitting &&
+            hypot(player.x - EgyptianWorldData.CAFE_DOOR_OUTSIDE_X, player.z - EgyptianWorldData.CAFE_DOOR_OUTSIDE_Z) < 4.4f
+        val canExitCafe = player.isInsideCafe && !player.isSitting &&
+            hypot(player.x - EgyptianWorldData.CAFE_INTERIOR_X, player.z - (EgyptianWorldData.CAFE_INTERIOR_Z + EgyptianWorldData.CAFE_INTERIOR_HALF_D - 0.8f)) < 3.2f
+
+        val canOpenClothesShop = !player.isInsideHome && !player.isInsideCafe && player.currentVehicleId == null && !player.isSitting &&
+            hypot(player.x - EgyptianWorldData.CLOTHES_DOOR_X, player.z - EgyptianWorldData.CLOTHES_DOOR_Z) < 4.4f
+
+        val nearbyChair = if (player.currentVehicleId == null && !player.isInsideHome) {
+            EgyptianWorldData.cafeChairs.firstOrNull { ch ->
+                ch.isInsideCafe == player.isInsideCafe && hypot(player.x - ch.x, player.z - ch.z) < 2.6f
+            }
+        } else null
+
+        // Crosshair focus prompt (prioritizes looked-at object cleanly)
+        var focusType = InteractType.NONE
+        var focusLabel: String? = null
+        var focusTargetId: String? = null
+
+        fun isLookedAt(tx: Float, tz: Float, minDot: Float = 0.35f): Boolean {
+            val dx = tx - player.x
+            val dz = tz - player.z
+            val d = hypot(dx, dz)
+            if (d < 1.1f) return true
+            return (dx / d) * lookFwdX + (dz / d) * lookFwdZ >= minDot
+        }
+
+        when {
+            player.isSitting -> {
+                focusType = InteractType.CAFE_CHAIR_STAND
+                focusLabel = "قيام"
+                focusTargetId = player.seatedChairId
+            }
+            canExitCafe -> {
+                focusType = InteractType.CAFE_EXIT
+                focusLabel = "خروج من قهوة البركة"
+            }
+            canEnterCafe && isLookedAt(EgyptianWorldData.CAFE_DOOR_OUTSIDE_X, EgyptianWorldData.CAFE_DOOR_OUTSIDE_Z, 0.25f) -> {
+                focusType = InteractType.CAFE_ENTER
+                focusLabel = "دخول قهوة البركة"
+            }
+            canExitHome -> {
+                focusType = InteractType.HOME_EXIT
+                focusLabel = "خروج للشارع"
+            }
+            canEnterHome && isLookedAt(EgyptianWorldData.HOME_DOOR_OUTSIDE_X, EgyptianWorldData.HOME_DOOR_OUTSIDE_Z, 0.25f) -> {
+                focusType = InteractType.HOME_ENTER
+                focusLabel = "دخول شقتك"
+            }
+            canOpenClothesShop -> {
+                focusType = InteractType.CLOTHES_SHOP
+                focusLabel = "محل الملابس (الحاج فريد)"
+            }
+            nearbyChair != null && !player.isSitting -> {
+                focusType = InteractType.CAFE_CHAIR_SIT
+                focusLabel = "جلوس على الكرسي"
+                focusTargetId = nearbyChair.id
+            }
+            nearbyVehId != null -> {
+                val nv = vehicles.firstOrNull { it.id == nearbyVehId }
+                if (nv != null && !nv.isPlayerOwned) {
+                    focusType = InteractType.VEHICLE_LOCKED_NOT_OWNED
+                    focusLabel = "هذه ليست مركبتك (${nv.ownerName.ifBlank { "مواطن" }})"
+                    focusTargetId = nv.id
+                } else if (nv != null && nv.type.hasDoors && !nv.doorOpen && isLookedAt(nv.x, nv.z, 0.45f)) {
+                    focusType = InteractType.VEHICLE_DOOR
+                    focusLabel = "افتح الباب (${nv.type.arabicName})"
+                    focusTargetId = nv.id
+                } else if (nv != null) {
+                    focusType = InteractType.VEHICLE_ENTER
+                    focusLabel = "ركوب ${nv.type.arabicName}"
+                    focusTargetId = nv.id
+                }
+            }
+            nearbyNpcId != null -> {
+                val npc = npcs.firstOrNull { it.id == nearbyNpcId }
+                if (npc != null) {
+                    focusType = InteractType.NPC_TALK
+                    focusLabel = "تحدث مع ${npc.name}"
+                    focusTargetId = npc.id
+                }
+            }
+            canEnterCafe -> {
+                focusType = InteractType.CAFE_ENTER
+                focusLabel = "دخول قهوة البركة"
+            }
+            canEnterHome -> {
+                focusType = InteractType.HOME_ENTER
+                focusLabel = "دخول شقتك"
+            }
+        }
+
+        val nearbyVehObj = nearbyVehId?.let { id -> vehicles.firstOrNull { it.id == id } }
+        val interactionLabel = focusLabel ?: when {
+            canExitCafe -> "خروج للشارع"
+            canEnterCafe -> "دخول القهوة"
             canExitHome -> "خروج للشارع"
             canEnterHome -> "دخول شقتك"
-            nearbyVehId != null -> "ركوب ${vehicles.firstOrNull { it.id == nearbyVehId }?.type?.arabicName ?: "المركبة"}"
+            canOpenClothesShop -> "محل الملابس"
+            nearbyVehObj != null && !nearbyVehObj.isPlayerOwned -> "هذه ليست مركبتك"
+            nearbyVehObj != null -> "ركوب ${nearbyVehObj.type.arabicName}"
             nearbyNpcId != null -> "تحدث مع ${npcs.firstOrNull { it.id == nearbyNpcId }?.name ?: ""}"
             else -> null
         }
@@ -588,12 +978,20 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             npcs = npcs,
             properties = properties,
             messages = messages,
+            activeCall = activeCall,
             activeMission = activeMission,
             nearbyNpcId = nearbyNpcId,
             nearbyVehicleId = nearbyVehId,
             canEnterHome = canEnterHome,
             canExitHome = canExitHome,
+            canEnterCafe = canEnterCafe,
+            canExitCafe = canExitCafe,
+            nearbyChairId = nearbyChair?.id,
+            canOpenClothesShop = canOpenClothesShop,
             nearbyInteractionLabel = interactionLabel,
+            focusPromptLabel = focusLabel,
+            focusPromptType = focusType,
+            focusTargetId = focusTargetId,
             toast = toast,
             fpsEstimate = fps,
             policeReports = policeReports,
@@ -710,8 +1108,11 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             spd = moveSpeed * mag
             x += nx * spd * dt
             z += nz * spd * dt
-            yaw = atan2(-nx, -nz)
-            walkCycle += dt * (if (isSprint) 12.5f else 8.2f) * mag
+            val targetYaw = atan2(-nx, -nz)
+            yaw = smoothAngleToward(yaw, targetYaw, (dt * 11f).coerceAtMost(1f))
+            // Ground-stride-synced walkCycle prevents foot skating/sliding!
+            val strideLen = if (isSprint) 0.56f else 0.44f
+            walkCycle += (spd * dt) / strideLen
 
             // Subtle footstep audio sync
             stepAudioTimer += dt
@@ -722,7 +1123,12 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
-        // Collision clamping (interior room OR exterior city)
+        // Keep player snapped to chair while sitting
+        if (p.isSitting) {
+            return p.copy(speed = 0f, isSprinting = false, isGrounded = true, velocityY = 0f)
+        }
+
+        // Collision clamping (home interior OR cafe interior OR exterior Egyptian world)
         if (p.isInsideHome) {
             x = x.coerceIn(
                 EgyptianWorldData.HOME_INTERIOR_X - EgyptianWorldData.HOME_INTERIOR_HALF_W + 0.55f,
@@ -732,9 +1138,26 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                 EgyptianWorldData.HOME_INTERIOR_Z - EgyptianWorldData.HOME_INTERIOR_HALF_D + 0.55f,
                 EgyptianWorldData.HOME_INTERIOR_Z + EgyptianWorldData.HOME_INTERIOR_HALF_D - 0.55f
             )
+        } else if (p.isInsideCafe) {
+            x = x.coerceIn(
+                EgyptianWorldData.CAFE_INTERIOR_X - EgyptianWorldData.CAFE_INTERIOR_HALF_W + 0.6f,
+                EgyptianWorldData.CAFE_INTERIOR_X + EgyptianWorldData.CAFE_INTERIOR_HALF_W - 0.6f
+            )
+            z = z.coerceIn(
+                EgyptianWorldData.CAFE_INTERIOR_Z - EgyptianWorldData.CAFE_INTERIOR_HALF_D + 0.8f,
+                EgyptianWorldData.CAFE_INTERIOR_Z + EgyptianWorldData.CAFE_INTERIOR_HALF_D - 0.55f
+            )
         } else {
             x = x.coerceIn(EgyptianWorldData.WORLD_MIN_X + 1f, EgyptianWorldData.WORLD_MAX_X - 1f)
             z = z.coerceIn(EgyptianWorldData.WORLD_MIN_Z + 1f, EgyptianWorldData.WORLD_MAX_Z - 1f)
+            // Keep player from walking into the Nile water off the bridge
+            if (EgyptianWorldData.isOverNileWater(x, z)) {
+                z = if (z > (EgyptianWorldData.NILE_WATER_START_Z + EgyptianWorldData.NILE_WATER_END_Z) * 0.5f) {
+                    EgyptianWorldData.NILE_WATER_START_Z
+                } else {
+                    EgyptianWorldData.NILE_WATER_END_Z
+                }
+            }
             val r = 0.52f
             for (b in EgyptianWorldData.buildings) {
                 if (!b.collides) continue
@@ -765,44 +1188,117 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             x = x, y = y, z = z, yaw = yaw,
             speed = spd, velocityY = velY, isGrounded = grounded,
             isSprinting = isSprint, walkCycle = walkCycle,
-            currentDistrict = EgyptianWorldData.resolveDistrict(x, z, p.isInsideHome)
+            currentDistrict = EgyptianWorldData.resolveDistrict(
+                x, z,
+                isInsideHome = p.isInsideHome,
+                isDetained = false,
+                isInsideCafe = p.isInsideCafe
+            )
         )
     }
 
-    private fun updateNpc(npc: NpcEntity, playerX: Float, playerZ: Float, hour: Float, dt: Float): NpcEntity {
+    private fun smoothAngleToward(current: Float, target: Float, alpha: Float): Float {
+        var diff = (target - current) % (Math.PI.toFloat() * 2f)
+        if (diff > Math.PI.toFloat()) diff -= Math.PI.toFloat() * 2f
+        if (diff < -Math.PI.toFloat()) diff += Math.PI.toFloat() * 2f
+        return current + diff * alpha
+    }
+
+    private fun updateNpc(
+        npc: NpcEntity,
+        allNpcs: List<NpcEntity>,
+        vehicles: List<VehicleEntity>,
+        playerX: Float,
+        playerZ: Float,
+        hour: Float,
+        dt: Float
+    ): NpcEntity {
         val bubbleTimer = (npc.bubbleTimer - dt).coerceAtLeast(0f)
         // LOD: skip heavy steering when far from player
         val distToPlayer = hypot(npc.x - playerX, npc.z - playerZ)
-        if (distToPlayer > 72f) {
+        if (distToPlayer > 95f) {
             return npc.copy(bubbleTimer = bubbleTimer, lastGreetingBubble = if (bubbleTimer > 0f) npc.lastGreetingBubble else null)
         }
 
-        // Simple daily schedule: rest near home late at night (0..6h), work/cafe otherwise
+        if (npc.isSitting) {
+            return npc.copy(bubbleTimer = bubbleTimer, lastGreetingBubble = if (bubbleTimer > 0f) npc.lastGreetingBubble else null)
+        }
+
+        // Daily schedule: rest near home late at night (0..5.5h), work/stroll/cross otherwise
         val tx = if (hour in 0.5f..5.5f) npc.homeX else npc.targetX
         val tz = if (hour in 0.5f..5.5f) npc.homeZ else npc.targetZ
         val dx = tx - npc.x
         val dz = tz - npc.z
         val d = hypot(dx, dz)
 
-        return if (d > 0.6f && !npc.isSitting) {
-            val speed = 1.65f
+        if (d > 0.6f) {
             val nx = dx / d
             val nz = dz / d
-            npc.copy(
+
+            // React politely to oncoming traffic when stepping into a road lane!
+            if (npc.crossesStreet) {
+                val nextZ = npc.z + nz * 1.4f
+                val enteringRoad = (nextZ in -7.5f..9.5f) || (nextZ in 33f..47f) || (nextZ in -77f..-61f)
+                if (enteringRoad) {
+                    val dangerCar = vehicles.any { v ->
+                        abs(v.speed) > 1.2f &&
+                            abs(v.z - nextZ) < 4.5f &&
+                            abs(v.x - npc.x) < 11.5f
+                    }
+                    if (dangerCar) {
+                        return npc.copy(
+                            yaw = smoothAngleToward(npc.yaw, atan2(-nx, -nz), (dt * 6f).coerceAtMost(1f)),
+                            bubbleTimer = bubbleTimer,
+                            lastGreetingBubble = if (bubbleTimer > 0f) npc.lastGreetingBubble else null
+                        )
+                    }
+                }
+            }
+
+            // Slight natural walking pace variation by age & personality
+            val speed = when {
+                npc.age >= 55 -> 1.28f
+                npc.personality == com.example.data.model.NpcPersonality.BUSY -> 2.15f
+                npc.activity == NpcActivity.AT_CORNICHE -> 1.45f
+                else -> 1.65f
+            }
+            val newYaw = smoothAngleToward(npc.yaw, atan2(-nx, -nz), (dt * 8f).coerceAtMost(1f))
+            // Stride-synced walkCycle matched to actual distance traveled!
+            val strideLen = 0.48f * npc.heightScale
+            return npc.copy(
                 x = npc.x + nx * speed * dt,
                 z = npc.z + nz * speed * dt,
-                yaw = atan2(-nx, -nz),
-                walkCycle = npc.walkCycle + dt * 5.2f,
+                yaw = newYaw,
+                walkCycle = npc.walkCycle + (speed * dt) / strideLen,
                 bubbleTimer = bubbleTimer,
                 lastGreetingBubble = if (bubbleTimer > 0f) npc.lastGreetingBubble else null
             )
         } else {
-            // If strolling along sidewalk, occasionally pick next stroll point
-            val newTx = if (npc.activity == NpcActivity.WALKING || npc.activity == NpcActivity.AT_CORNICHE) {
-                if (abs(npc.targetX - npc.workX) < 3f) npc.workX + 16f else npc.workX - 8f
+            // Crossing NPC alternates north/south side of the avenue at crosswalk
+            if (npc.crossesStreet) {
+                val flipZ = if (npc.targetZ > npc.workZ) npc.workZ - 21f else npc.workZ + 3f
+                return npc.copy(
+                    targetX = npc.crosswalkX,
+                    targetZ = flipZ,
+                    bubbleTimer = bubbleTimer,
+                    lastGreetingBubble = if (bubbleTimer > 0f) npc.lastGreetingBubble else null
+                )
+            }
+            // Sidewalk strollers smoothly loop back and forth along Egyptian streets
+            val newTx = if (npc.activity == NpcActivity.WALKING || npc.activity == NpcActivity.AT_CORNICHE || npc.activity == NpcActivity.SHOPPING) {
+                if (abs(npc.targetX - npc.workX) < 3f) npc.workX + 18f else npc.workX - 10f
             } else npc.targetX
-            npc.copy(
+            // Gently turn toward a close neighbor if chatting/standing nearby
+            val neighbor = allNpcs.firstOrNull { other ->
+                other.id != npc.id && hypot(other.x - npc.x, other.z - npc.z) < 2.9f
+            }
+            val idleYaw = if (neighbor != null) {
+                smoothAngleToward(npc.yaw, atan2(-(neighbor.x - npc.x), -(neighbor.z - npc.z)), (dt * 4f).coerceAtMost(1f))
+            } else npc.yaw
+            return npc.copy(
                 targetX = newTx,
+                yaw = idleYaw,
+                activity = if (neighbor != null && npc.activity == NpcActivity.WORKING) NpcActivity.TALKING else npc.activity,
                 bubbleTimer = bubbleTimer,
                 lastGreetingBubble = if (bubbleTimer > 0f) npc.lastGreetingBubble else null
             )
@@ -862,7 +1358,15 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             driveHandbrake = false
             updateState {
                 it.copy(
-                    player = it.player.copy(x = exitX, z = exitZ, currentVehicleId = null, speed = 0f),
+                    player = it.player.copy(
+                        x = exitX, z = exitZ,
+                        currentVehicleId = null,
+                        speed = 0f,
+                        doorAnimTimer = if (v?.type?.hasDoors == true) 0.55f else 0f
+                    ),
+                    vehicles = if (v?.type?.hasDoors == true) {
+                        it.vehicles.map { veh -> if (veh.id == currentVid) veh.copy(doorOpen = false) else veh }
+                    } else it.vehicles,
                     cameraMode = if (it.cameraMode == CameraMode.HOOD_DRIVE) CameraMode.THIRD_PERSON else it.cameraMode,
                     toast = HudToast("نزلت من ${v?.type?.arabicName ?: "المركبة"}")
                 )
@@ -871,15 +1375,240 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             val targetId = st.nearbyVehicleId ?: return
             val target = st.vehicles.firstOrNull { it.id == targetId } ?: return
+            if (!target.isPlayerOwned) {
+                val tries = (stealAttempts[target.id] ?: 0) + 1
+                stealAttempts[target.id] = tries
+                if (tries >= 2) {
+                    val eval = PoliceInvestigationSystem.evaluateCrime(
+                        crime = CrimeType.THEFT,
+                        crimeX = target.x,
+                        crimeZ = target.z,
+                        player = st.player,
+                        npcs = st.npcs,
+                        calendar = st.calendar,
+                        targetNpcId = target.ownerNpcId,
+                        existingReports = st.policeReports,
+                        existingRecordings = st.cctvRecordings,
+                        currentWanted = st.wantedStatus
+                    )
+                    updateState { cur ->
+                        cur.copy(
+                            player = cur.player.copy(reputation = (cur.player.reputation + eval.repDelta).coerceIn(0, 100)),
+                            npcs = eval.updatedNpcs,
+                            policeReports = eval.newReports,
+                            cctvRecordings = eval.newRecordings,
+                            wantedStatus = eval.wantedStatus,
+                            pursuingOfficerId = eval.witnessedByPoliceId ?: cur.pursuingOfficerId,
+                            toast = HudToast("هذه ليست مركبتك! ${eval.feedbackMessage}")
+                        )
+                    }
+                    toastClearTimer = 4.2f
+                } else {
+                    val ownerText = target.ownerName.ifBlank { "أحد سكان الحي" }
+                    updateState {
+                        it.copy(toast = HudToast("هذه ليست مركبتك — المالك: $ownerText"))
+                    }
+                    toastClearTimer = 3.2f
+                }
+                return
+            }
             updateState {
                 it.copy(
-                    player = it.player.copy(currentVehicleId = targetId, x = target.x, z = target.z, yaw = target.yaw),
+                    player = it.player.copy(
+                        currentVehicleId = targetId,
+                        x = target.x, z = target.z, yaw = target.yaw,
+                        isSitting = false,
+                        seatedChairId = null,
+                        doorAnimTimer = if (target.type.hasDoors) 0.55f else 0f
+                    ),
+                    vehicles = if (target.type.hasDoors) {
+                        it.vehicles.map { veh -> if (veh.id == targetId) veh.copy(doorOpen = false) else veh }
+                    } else it.vehicles,
                     cameraMode = CameraMode.THIRD_PERSON,
                     toast = HudToast("بتركب ${target.type.arabicName} — استمتع بالقيادة!")
                 )
             }
             toastClearTimer = 2.5f
         }
+    }
+
+    fun toggleVehicleDoor() {
+        val st = liveState
+        val targetId = st.player.currentVehicleId ?: st.nearbyVehicleId ?: return
+        val veh = st.vehicles.firstOrNull { it.id == targetId } ?: return
+        if (!veh.type.hasDoors) {
+            updateState { it.copy(toast = HudToast("هذه المركبة بدون أبواب جانبية")) }
+            toastClearTimer = 2.2f
+            return
+        }
+        val nextOpen = !veh.doorOpen
+        updateState { cur ->
+            cur.copy(
+                vehicles = cur.vehicles.map { if (it.id == targetId) it.copy(doorOpen = nextOpen) else it },
+                player = cur.player.copy(doorAnimTimer = 0.65f),
+                toast = HudToast(if (nextOpen) "تم فتح باب ${veh.type.arabicName}" else "تم إغلاق باب ${veh.type.arabicName}")
+            )
+        }
+        toastClearTimer = 2.0f
+    }
+
+    fun performFocusInteraction() {
+        val st = liveState
+        when (st.focusPromptType) {
+            InteractType.CAFE_CHAIR_STAND -> st.player.seatedChairId?.let { sitOrStandChair(it) }
+            InteractType.CAFE_CHAIR_SIT -> st.focusTargetId?.let { sitOrStandChair(it) }
+            InteractType.CAFE_ENTER, InteractType.CAFE_EXIT -> enterOrExitCafe()
+            InteractType.HOME_ENTER, InteractType.HOME_EXIT -> enterOrExitHome()
+            InteractType.CLOTHES_SHOP -> openModal(InGameModal.WARDROBE)
+            InteractType.NPC_TALK -> st.focusTargetId?.let { openDialogueWith(it) } ?: openDialogueWithNearbyNpc()
+            InteractType.VEHICLE_DOOR -> toggleVehicleDoor()
+            InteractType.VEHICLE_ENTER, InteractType.VEHICLE_LOCKED_NOT_OWNED -> enterOrExitVehicle()
+            InteractType.NONE -> Unit
+        }
+    }
+
+    fun enterOrExitCafe() {
+        val st = liveState
+        if (st.player.isInsideCafe) {
+            updateState {
+                it.copy(
+                    player = it.player.copy(
+                        isInsideCafe = false,
+                        isSitting = false,
+                        seatedChairId = null,
+                        x = EgyptianWorldData.CAFE_DOOR_OUTSIDE_X,
+                        z = EgyptianWorldData.CAFE_DOOR_OUTSIDE_Z - 1.4f,
+                        yaw = 3.14f,
+                        currentDistrict = District.AL_HUSSAIN_SHAABI
+                    ),
+                    cameraYaw = 3.14f,
+                    toast = HudToast("خرجت إلى شارع الحسين أمام قهوة البركة")
+                )
+            }
+            toastClearTimer = 2.4f
+        } else {
+            updateState {
+                it.copy(
+                    player = it.player.copy(
+                        isInsideCafe = true,
+                        isInsideHome = false,
+                        isSitting = false,
+                        seatedChairId = null,
+                        x = EgyptianWorldData.CAFE_INTERIOR_X,
+                        z = EgyptianWorldData.CAFE_INTERIOR_Z + 4.0f,
+                        yaw = 0f,
+                        currentDistrict = District.CAFE_INTERIOR
+                    ),
+                    cameraYaw = 0f,
+                    toast = HudToast("نورت قهوة البركة يا ${st.player.appearance.name}! اقعد على أي كرسي وارتاح")
+                )
+            }
+            toastClearTimer = 3.2f
+        }
+    }
+
+    fun sitOrStandChair(chairId: String) {
+        val st = liveState
+        if (st.player.isSitting) {
+            val ch = EgyptianWorldData.cafeChairs.firstOrNull { it.id == st.player.seatedChairId }
+            updateState {
+                it.copy(
+                    player = it.player.copy(
+                        isSitting = false,
+                        seatedChairId = null,
+                        z = (ch?.z ?: it.player.z) + 0.65f
+                    ),
+                    toast = HudToast("قمت من على الكرسي")
+                )
+            }
+            toastClearTimer = 1.8f
+            return
+        }
+        val ch = EgyptianWorldData.cafeChairs.firstOrNull { it.id == chairId } ?: return
+        updateState {
+            it.copy(
+                player = it.player.copy(
+                    isSitting = true,
+                    seatedChairId = ch.id,
+                    x = ch.x,
+                    z = ch.z,
+                    yaw = ch.facingYaw,
+                    speed = 0f
+                ),
+                toast = HudToast("قعدت تستريح — الإرهاق بيقل تدريجيًا ☕")
+            )
+        }
+        toastClearTimer = 2.6f
+    }
+
+    fun buyOrEquipClothing(itemId: String) {
+        val st = liveState
+        val item = EgyptianWorldData.clothingCatalog.firstOrNull { it.id == itemId } ?: return
+        val owned = item.id in st.player.ownedClothingIds || item.priceEgp == 0
+        if (!owned && st.player.cash < item.priceEgp) {
+            updateState {
+                it.copy(toast = HudToast("الرصيد غير كافٍ — تحتاج ${item.priceEgp} ج.م لشراء ${item.name}"))
+            }
+            toastClearTimer = 3.0f
+            return
+        }
+        val newCash = if (owned) st.player.cash else st.player.cash - item.priceEgp
+        val newOwned = st.player.ownedClothingIds + item.id
+        val newApp = st.player.appearance.copy(
+            outfitStyle = item.outfitStyle,
+            topColorHex = item.topColorHex,
+            pantsColorHex = item.pantsColorHex,
+            capColorHex = item.capColorHex,
+            shoeColorHex = item.shoeColorHex,
+            hasCap = item.hasCap,
+            accessory = item.accessory
+        )
+        updateState {
+            it.copy(
+                player = it.player.copy(
+                    cash = newCash,
+                    ownedClothingIds = newOwned,
+                    appearance = newApp
+                ),
+                toast = HudToast(if (owned) "لبست ${item.name}!" else "مبروك! اشتريت ولبست ${item.name} (-${item.priceEgp} ج.م)")
+            )
+        }
+        toastClearTimer = 3.2f
+        saveProgress(false)
+    }
+
+    fun acceptIncomingCall() {
+        val call = liveState.activeCall ?: return
+        val time = liveState.calendar.formattedTime
+        val msg = PhoneMessage(
+            id = "call_msg_${System.currentTimeMillis()}",
+            senderId = call.callerId,
+            senderName = call.callerName,
+            text = call.message,
+            timeLabel = time,
+            isFromPlayer = false,
+            isRead = true,
+            actionHint = call.actionHint
+        )
+        updateState {
+            it.copy(
+                activeCall = null,
+                messages = (listOf(msg) + it.messages).take(40),
+                toast = HudToast("${call.callerName}: «${call.message}»")
+            )
+        }
+        toastClearTimer = 6.0f
+    }
+
+    fun dismissIncomingCall() {
+        val call = liveState.activeCall ?: return
+        updateState {
+            it.copy(
+                activeCall = null,
+                toast = HudToast("تم رفض مكالمة ${call.callerName}")
+            )
+        }
+        toastClearTimer = 2.4f
     }
 
     fun enterOrExitHome() {
@@ -889,6 +1618,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                 it.copy(
                     player = it.player.copy(
                         isInsideHome = false,
+                        isInsideCafe = false,
                         x = EgyptianWorldData.HOME_DOOR_OUTSIDE_X,
                         z = EgyptianWorldData.HOME_DOOR_OUTSIDE_Z - 1.2f,
                         yaw = 0f,
@@ -903,6 +1633,9 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                 it.copy(
                     player = it.player.copy(
                         isInsideHome = true,
+                        isInsideCafe = false,
+                        isSitting = false,
+                        seatedChairId = null,
                         x = EgyptianWorldData.HOME_INTERIOR_X,
                         z = EgyptianWorldData.HOME_INTERIOR_Z + 2.6f,
                         yaw = 0f,
@@ -940,7 +1673,13 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         val st = liveState
         val npc = st.npcs.firstOrNull { it.id == npcId } ?: return
         val session = NpcDialogueSystem.openGreeting(npc, st.player, st.calendar)
-        updateState { it.copy(activeModal = InGameModal.DIALOGUE, dialogue = session) }
+        updateState {
+            it.copy(
+                activeModal = InGameModal.DIALOGUE,
+                dialogue = session,
+                player = it.player.copy(talkAnimTimer = 1.6f)
+            )
+        }
     }
 
     fun sendDialogueOption(optionId: String) {
@@ -975,7 +1714,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
             st.copy(
-                player = p,
+                player = p.copy(talkAnimTimer = 1.6f),
                 npcs = st.npcs.map { if (it.id == res.updatedNpc.id) res.updatedNpc else it },
                 dialogue = res.session,
                 toast = res.toastMessage?.let { HudToast(it) } ?: st.toast
@@ -1035,9 +1774,21 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                 rewardRep = 3,
                 phaseLabel = "اتجه إلى قهوة البركة لمساعدة عم سيد"
             )
+            JobType.GIZA_FREIGHT -> ActiveMission(
+                id = "job_freight_${System.currentTimeMillis()}",
+                title = "نقل بضائع للجيزة والغربية",
+                description = job.description,
+                jobType = job,
+                targetX = EgyptianWorldData.GIZA_PYRAMIDS_X + 3f,
+                targetZ = EgyptianWorldData.GIZA_PYRAMIDS_Z,
+                rewardCash = job.baseReward + bonus,
+                rewardRep = 7,
+                phaseLabel = "اتجه غربًا عبر شارع الهرم لاستلام الشحنة من ساحة أهرامات الجيزة"
+            )
         }
         updateState {
             it.copy(
+                player = it.player.copy(activeJobType = job),
                 activeMission = mission,
                 activeModal = InGameModal.NONE,
                 toast = HudToast("بدأت مهمة: ${mission.title} — اتبع العمود الذهبي")
@@ -1070,26 +1821,35 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         val color = when (type) {
-            VehicleType.SEDAN -> 0xFFB9252E.toInt()
             VehicleType.TUK_TUK -> 0xFF141414.toInt()
+            VehicleType.TUK_TUK_BLUE -> 0xFF1464B8.toInt()
             VehicleType.MICROBUS -> 0xFFECEFF4.toInt()
-            VehicleType.MOTORCYCLE -> 0xFF2266BB.toInt()
-            VehicleType.TRUCK -> 0xFFD9CDB8.toInt()
+            VehicleType.PASSENGER_VAN -> 0xFFF2F4F7.toInt()
+            VehicleType.MOTORCYCLE -> 0xFFB71C1C.toInt()
             VehicleType.BUS -> 0xFF1E5AA8.toInt()
+            VehicleType.TRUCK -> 0xFFC62828.toInt()
+            VehicleType.SEDAN -> 0xFFF2F4F7.toInt()
+            VehicleType.SEDAN_SPORT -> 0xFFC62828.toInt()
+            VehicleType.SEDAN_EXEC -> 0xFF171B21.toInt()
+            VehicleType.HATCHBACK_SILVER -> 0xFFB8C0C8.toInt()
         }
         val accent = when (type) {
-            VehicleType.TUK_TUK -> 0xFFF2BE22.toInt()
+            VehicleType.TUK_TUK, VehicleType.TUK_TUK_BLUE -> 0xFFF2BE22.toInt()
             VehicleType.MICROBUS -> 0xFF1E65A7.toInt()
-            else -> 0xFFF0F0F0.toInt()
+            VehicleType.PASSENGER_VAN -> 0xFFC62828.toInt()
+            VehicleType.TRUCK -> 0xFF1B5799.toInt()
+            VehicleType.SEDAN_EXEC -> 0xFFC9D1DC.toInt()
+            else -> 0xFF2B3440.toInt()
         }
         val newId = "owned_${type.name.lowercase()}"
         val newVeh = VehicleEntity(
             id = newId, type = type,
-            x = if (st.player.isInsideHome) EgyptianWorldData.HOME_DOOR_OUTSIDE_X else st.player.x + 3.5f,
-            z = if (st.player.isInsideHome) EgyptianWorldData.HOME_DOOR_OUTSIDE_Z - 5f else st.player.z,
+            x = if (st.player.isInsideHome || st.player.isInsideCafe) EgyptianWorldData.HOME_DOOR_OUTSIDE_X else st.player.x + 3.5f,
+            z = if (st.player.isInsideHome || st.player.isInsideCafe) EgyptianWorldData.HOME_DOOR_OUTSIDE_Z - 5f else st.player.z,
             yaw = st.player.yaw,
             colorHex = color, accentHex = accent,
-            isPlayerOwned = true
+            isPlayerOwned = true,
+            ownerName = "ملكية خاصة بك"
         )
         updateState {
             it.copy(
@@ -1260,8 +2020,13 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         updateState {
             it.copy(
                 player = it.player.copy(
-                    x = x, z = z, isInsideHome = false, currentVehicleId = null,
-                    currentDistrict = EgyptianWorldData.resolveDistrict(x, z, false)
+                    x = x, z = z,
+                    isInsideHome = false,
+                    isInsideCafe = false,
+                    isSitting = false,
+                    seatedChairId = null,
+                    currentVehicleId = null,
+                    currentDistrict = EgyptianWorldData.resolveDistrict(x, z, isInsideHome = false, isDetained = false, isInsideCafe = false)
                 ),
                 screen = GameScreen.PLAYING,
                 activeModal = InGameModal.NONE,

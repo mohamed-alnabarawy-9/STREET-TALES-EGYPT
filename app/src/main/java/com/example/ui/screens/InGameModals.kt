@@ -89,7 +89,8 @@ fun InGameModalOverlay(
     onSleepAtHome: () -> Unit,
     onAddChild: (String) -> Unit,
     onCommitCrime: (CrimeType) -> Unit,
-    onPayBail: () -> Unit
+    onPayBail: () -> Unit,
+    onBuyOrEquipClothing: (String) -> Unit
 ) {
     val modal = state.activeModal
     if (modal == InGameModal.NONE) return
@@ -130,6 +131,7 @@ fun InGameModalOverlay(
                             InGameModal.CALENDAR -> "التقويم والمناسبات المصرية"
                             InGameModal.RELATIONS, InGameModal.FAMILY -> "العلاقات والذكريات والأسرة"
                             InGameModal.JUSTICE -> "الشرطة والبلاغات وكاميرات المراقبة"
+                            InGameModal.WARDROBE -> "محل الملابس والدولاب الخاص (${state.player.cash} ج.م)"
                             InGameModal.NONE -> ""
                         },
                         style = MaterialTheme.typography.headlineMedium,
@@ -152,6 +154,7 @@ fun InGameModalOverlay(
                         InGameModal.CALENDAR -> CalendarModalBody(state, onToggleRamadan, onSleepAtHome)
                         InGameModal.RELATIONS, InGameModal.FAMILY -> RelationsModalBody(state, onTalkNpc, onAddChild)
                         InGameModal.JUSTICE -> JusticeModalBody(state, onCommitCrime, onPayBail)
+                        InGameModal.WARDROBE -> WardrobeModalBody(state, onBuyOrEquipClothing)
                         InGameModal.NONE -> Unit
                     }
                 }
@@ -434,11 +437,13 @@ private fun VehiclesModalBody(
     onBuyOrSpawnVehicle: (VehicleType) -> Unit
 ) {
     Column(modifier = Modifier.fillMaxSize()) {
-        Text("كل مركبة لها سرعة ووزن وصوت محرك وميلان مختلف — رصيدك: ${state.player.cash} ج.م", style = MaterialTheme.typography.bodyMedium, color = Color(0xFFB8C4D4))
+        Text("11 نوع مركبة مختلفة — رصيدك: ${state.player.cash} ج.م (لا يمكنك ركوب مركبات غير مملوكة دون شراء أو مواجهة)", style = MaterialTheme.typography.bodyMedium, color = Color(0xFFB8C4D4))
         Spacer(Modifier.height(8.dp))
         LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items(VehicleType.entries) { type ->
+                val veh = state.vehicles.firstOrNull { it.type == type }
                 val owned = state.vehicles.any { it.type == type && it.isPlayerOwned }
+                val ownerLabel = if (owned) "مملوكة لك" else "المالك الحالي: ${veh?.ownerName?.ifEmpty { "معرض السيارات" } ?: "معرض السيارات"}"
                 Surface(color = HudGlass, shape = RoundedCornerShape(12.dp), border = BorderStroke(1.dp, if (owned) EmeraldMosque else HudGlassBorder)) {
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(12.dp),
@@ -448,7 +453,11 @@ private fun VehiclesModalBody(
                         Column(modifier = Modifier.weight(1f)) {
                             Text(type.arabicName, style = MaterialTheme.typography.titleMedium, color = BrassGold)
                             Text(type.description, style = MaterialTheme.typography.labelSmall, color = SandstoneCream)
-                            Text("سرعة قصوى: ${(type.maxSpeed * 3.6f).toInt()} كم/س • وزن: ${type.mass} طن • التفاف: ${type.turnRate}", style = MaterialTheme.typography.labelSmall, color = Color(0xFFB8C4D4))
+                            Text(
+                                "$ownerLabel • سرعة: ${(type.maxSpeed * 3.6f).toInt()} كم/س • عرض: ${type.width}م",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (owned) EmeraldMosque else Color(0xFFB8C4D4)
+                            )
                         }
                         Spacer(Modifier.width(10.dp))
                         Button(
@@ -459,6 +468,74 @@ private fun VehiclesModalBody(
                             Icon(Icons.Rounded.DirectionsCar, contentDescription = type.arabicName, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
                             Text(if (owned) "إحضار بجوارك" else "شراء ${type.buyPrice} ج.م")
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WardrobeModalBody(
+    state: GameUiState,
+    onBuyOrEquipClothing: (String) -> Unit
+) {
+    val items = com.example.engine.world.EgyptianWorldData.clothingCatalog
+    Column(modifier = Modifier.fillMaxSize()) {
+        Text(
+            text = "اختر من دولابك مجاناً أو اشترِ ملابس جديدة بالجنيه المصري من محل الحاج فريد.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = Color(0xFFB8C4D4)
+        )
+        Spacer(Modifier.height(8.dp))
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(items) { item ->
+                val owned = item.id in state.player.ownedClothingIds || item.priceEgp == 0
+                val wearing = state.player.appearance.outfitStyle == item.outfitStyle &&
+                    state.player.appearance.topColorHex == item.topColorHex
+                Surface(
+                    color = HudGlass,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, if (wearing) BrassGold else if (owned) EmeraldMosque else HudGlassBorder)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                            Box(
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .background(Color(item.topColorHex), RoundedCornerShape(10.dp))
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Column {
+                                Text(item.name, style = MaterialTheme.typography.titleMedium, color = BrassGold)
+                                Text(item.description, style = MaterialTheme.typography.labelSmall, color = SandstoneCream)
+                            }
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        Button(
+                            onClick = { onBuyOrEquipClothing(item.id) },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = when {
+                                    wearing -> EmeraldMosque
+                                    owned -> HudGlass
+                                    else -> BrassGold
+                                },
+                                contentColor = if (wearing || owned) SandstoneCream else NileNavy
+                            ),
+                            modifier = Modifier.height(48.dp)
+                        ) {
+                            Text(
+                                when {
+                                    wearing -> "ترتديها الآن"
+                                    owned -> "ارتداء"
+                                    else -> "شراء ${item.priceEgp} ج.م"
+                                }
+                            )
                         }
                     }
                 }

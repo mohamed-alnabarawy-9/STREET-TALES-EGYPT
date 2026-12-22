@@ -17,9 +17,19 @@ import com.example.data.model.PlayerState
 import com.example.data.model.PoliceReport
 import com.example.data.model.PropertyInfo
 import com.example.data.model.ReportStatus
+import com.example.data.model.JobType
 import com.example.data.model.WantedStatus
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+
+data class SavedVehicleState(
+    val id: String,
+    val x: Float,
+    val z: Float,
+    val yaw: Float,
+    val damageLevel: Float,
+    val isPlayerOwned: Boolean
+)
 
 data class LoadedGameSnapshot(
     val player: PlayerState,
@@ -33,7 +43,8 @@ data class LoadedGameSnapshot(
     val policeReports: List<PoliceReport> = emptyList(),
     val cctvRecordings: List<CctvRecording> = emptyList(),
     val detention: DetentionState = DetentionState(),
-    val wantedStatus: WantedStatus = WantedStatus.CLEAR
+    val wantedStatus: WantedStatus = WantedStatus.CLEAR,
+    val vehicleStates: Map<String, SavedVehicleState> = emptyMap()
 )
 
 class GameSaveRepository(private val dao: GameSaveDao) {
@@ -51,7 +62,8 @@ class GameSaveRepository(private val dao: GameSaveDao) {
         policeReports: List<PoliceReport> = emptyList(),
         cctvRecordings: List<CctvRecording> = emptyList(),
         detention: DetentionState = DetentionState(),
-        wantedStatus: WantedStatus = WantedStatus.CLEAR
+        wantedStatus: WantedStatus = WantedStatus.CLEAR,
+        vehicleStatesCsv: String = ""
     ) {
         val ownedPropIds = properties.filter { it.isOwned }.joinToString(",") { it.id }
         val workersCsv = properties.filter { it.hiredWorkers > 0 }.joinToString(",") { "${it.id}:${it.hiredWorkers}" }
@@ -62,18 +74,28 @@ class GameSaveRepository(private val dao: GameSaveDao) {
             topColorHex = player.appearance.topColorHex,
             pantsColorHex = player.appearance.pantsColorHex,
             skinToneHex = player.appearance.skinToneHex,
+            hairColorHex = player.appearance.hairColorHex,
+            hairStyleIndex = player.appearance.hairStyleIndex,
+            shoeColorHex = player.appearance.shoeColorHex,
+            capColorHex = player.appearance.capColorHex,
+            accessory = player.appearance.accessory,
             hasCap = player.appearance.hasCap,
+            hasEnteredName = player.appearance.hasEnteredName,
             age = player.appearance.age,
             x = player.x,
             y = player.y,
             z = player.z,
             yaw = player.yaw,
             isInsideHome = player.isInsideHome,
+            isInsideCafe = player.isInsideCafe,
             cash = player.cash,
             reputation = player.reputation,
             fatigue = player.fatigue,
             currentVehicleId = player.currentVehicleId,
             ownedVehicleIdsCsv = player.ownedVehicleIds.joinToString(","),
+            ownedClothingIdsCsv = player.ownedClothingIds.joinToString(","),
+            activeJobType = player.activeJobType?.name,
+            vehicleStateCsv = vehicleStatesCsv,
             ownedPropertyIdsCsv = ownedPropIds,
             hiredWorkersMapCsv = workersCsv,
             ownedFurnitureCsv = ownedFurniture.joinToString(",") { it.name },
@@ -268,8 +290,12 @@ class GameSaveRepository(private val dao: GameSaveDao) {
             )
         }
         val settings = loadSettings()
-        val outfit = runCatching { OutfitStyle.valueOf(save.outfitStyle) }.getOrDefault(OutfitStyle.CASUAL_HOODIE)
+        val outfit = runCatching { OutfitStyle.valueOf(save.outfitStyle) }.getOrDefault(OutfitStyle.MECHANIC)
         val ownedVehicles = save.ownedVehicleIdsCsv.split(",").filter { it.isNotBlank() }.toSet().ifEmpty { setOf("veh_tuktuk_1") }
+        val ownedClothes = save.ownedClothingIdsCsv.split(",").filter { it.isNotBlank() }.toSet()
+            .ifEmpty { setOf("outfit_starter_overalls", "outfit_casual_tee") }
+        val activeJob = save.activeJobType?.let { runCatching { JobType.valueOf(it) }.getOrNull() }
+        val parsedVehStates = parseVehicleStates(save.vehicleStateCsv)
         val ownedProps = save.ownedPropertyIdsCsv.split(",").filter { it.isNotBlank() }.toSet()
         val workers = save.hiredWorkersMapCsv.split(",").filter { it.contains(":") }.associate {
             val parts = it.split(":")
@@ -300,18 +326,27 @@ class GameSaveRepository(private val dao: GameSaveDao) {
             z = save.z,
             yaw = save.yaw,
             isInsideHome = save.isInsideHome,
+            isInsideCafe = save.isInsideCafe,
             cash = save.cash,
             reputation = save.reputation,
             fatigue = save.fatigue,
             currentVehicleId = save.currentVehicleId,
             ownedVehicleIds = ownedVehicles,
+            ownedClothingIds = ownedClothes,
+            activeJobType = activeJob,
             appearance = PlayerAppearance(
                 name = save.playerName,
                 outfitStyle = outfit,
                 topColorHex = save.topColorHex,
                 pantsColorHex = save.pantsColorHex,
                 skinToneHex = save.skinToneHex,
+                hairColorHex = save.hairColorHex,
+                hairStyleIndex = save.hairStyleIndex,
+                shoeColorHex = save.shoeColorHex,
+                capColorHex = save.capColorHex,
+                accessory = save.accessory,
                 hasCap = save.hasCap,
+                hasEnteredName = save.hasEnteredName,
                 age = save.age
             ),
             partnerNpcId = save.partnerNpcId,
@@ -343,7 +378,8 @@ class GameSaveRepository(private val dao: GameSaveDao) {
             policeReports = reportRows,
             cctvRecordings = recRows,
             detention = detention,
-            wantedStatus = wanted
+            wantedStatus = wanted,
+            vehicleStates = parsedVehStates
         )
     }
 
@@ -367,6 +403,26 @@ class GameSaveRepository(private val dao: GameSaveDao) {
                     text = parts.subList(2, parts.size).joinToString("::")
                 )
             }
+        }
+
+        fun serializeVehicleStates(vehicles: List<com.example.data.model.VehicleEntity>): String =
+            vehicles.filter { !it.isAiTraffic }.joinToString("||") { v ->
+                "${v.id}::${v.x}::${v.z}::${v.yaw}::${v.damageLevel}::${if (v.isPlayerOwned) 1 else 0}"
+            }
+
+        fun parseVehicleStates(csv: String): Map<String, SavedVehicleState> {
+            if (csv.isBlank()) return emptyMap()
+            return csv.split("||").mapNotNull { chunk ->
+                val p = chunk.split("::")
+                if (p.size < 6) null
+                else {
+                    val x = p[1].toFloatOrNull() ?: return@mapNotNull null
+                    val z = p[2].toFloatOrNull() ?: return@mapNotNull null
+                    val yaw = p[3].toFloatOrNull() ?: return@mapNotNull null
+                    val dmg = p[4].toFloatOrNull() ?: 0f
+                    SavedVehicleState(p[0], x, z, yaw, dmg, p[5] == "1")
+                }
+            }.associateBy { it.id }
         }
     }
 }

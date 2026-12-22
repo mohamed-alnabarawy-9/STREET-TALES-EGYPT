@@ -37,6 +37,8 @@ import com.example.ui.screens.CharacterCustomizeScreen
 import com.example.ui.screens.GameplayHud
 import com.example.ui.screens.HelpScreen
 import com.example.ui.screens.InGameModalOverlay
+import com.example.ui.screens.LoadingScreen
+import com.example.ui.screens.NameInputScreen
 import com.example.ui.screens.PauseScreen
 import com.example.ui.screens.PortraitGuardOverlay
 import com.example.ui.screens.SettingsScreen
@@ -62,6 +64,7 @@ class MainActivity : ComponentActivity() {
         hideSystemBars()
 
         renderer = HekayatGLRenderer(applicationContext) { dt, fps ->
+            viewModel.markGlReady()
             viewModel.stepSimulation(dt, fps)
             renderer.stateSnapshot = viewModel.liveState
         }
@@ -167,6 +170,7 @@ private fun GameUiOverlayHost(
     BackHandler(enabled = state.screen != GameScreen.TITLE || state.activeModal != InGameModal.NONE) {
         when {
             state.activeModal != InGameModal.NONE -> viewModel.closeModal()
+            state.screen == GameScreen.LOADING -> Unit
             state.screen == GameScreen.PLAYING -> viewModel.navigateTo(GameScreen.PAUSED)
             state.screen == GameScreen.PAUSED -> viewModel.navigateTo(GameScreen.PLAYING)
             else -> viewModel.navigateTo(GameScreen.TITLE)
@@ -175,6 +179,7 @@ private fun GameUiOverlayHost(
 
     when (state.screen) {
         GameScreen.TITLE -> TitleScreen(
+            playerName = if (state.player.appearance.hasEnteredName) state.player.appearance.name else "",
             hasSavedGame = state.hasSavedGame,
             isRamadan = state.calendar.currentEvent.isRamadan,
             onContinue = { viewModel.continueSavedGame() },
@@ -183,6 +188,16 @@ private fun GameUiOverlayHost(
             onOpenMap = { viewModel.navigateTo(GameScreen.WORLD_MAP) },
             onOpenSettings = { viewModel.navigateTo(GameScreen.SETTINGS) },
             onOpenHelp = { viewModel.navigateTo(GameScreen.HELP) }
+        )
+        GameScreen.NAME_INPUT -> NameInputScreen(
+            initialName = if (state.player.appearance.hasEnteredName) state.player.appearance.name else "",
+            showBack = state.player.appearance.hasEnteredName,
+            onConfirmName = { viewModel.submitPlayerName(it) },
+            onBack = { viewModel.navigateTo(GameScreen.TITLE) }
+        )
+        GameScreen.LOADING -> LoadingScreen(
+            progress = state.loadingProgress,
+            stageLabel = state.loadingStageLabel
         )
         GameScreen.PLAYING -> {
             GameplayHud(
@@ -201,6 +216,8 @@ private fun GameUiOverlayHost(
                 onToggleSprint = { viewModel.toggleSprint() },
                 onHorn = { viewModel.triggerHorn() },
                 onEnterExitVehicle = { viewModel.enterOrExitVehicle() },
+                onToggleVehicleDoor = { viewModel.toggleVehicleDoor() },
+                onPerformFocusInteract = { viewModel.performFocusInteraction() },
                 onEnterExitHome = { viewModel.enterOrExitHome() },
                 onSleepAtHome = { viewModel.sleepAtHome() },
                 onTalkNearby = { viewModel.openDialogueWithNearbyNpc() },
@@ -209,7 +226,9 @@ private fun GameUiOverlayHost(
                 onOpenMap = { viewModel.navigateTo(GameScreen.WORLD_MAP) },
                 onPause = { viewModel.navigateTo(GameScreen.PAUSED) },
                 onToggleMute = { viewModel.updateSettings { s -> s.copy(muted = !s.muted) } },
-                onPayBail = { viewModel.payBailAndRelease() }
+                onPayBail = { viewModel.payBailAndRelease() },
+                onAcceptCall = { viewModel.acceptIncomingCall() },
+                onDismissCall = { viewModel.dismissIncomingCall() }
             )
             InGameModalOverlay(
                 state = state,
@@ -222,6 +241,7 @@ private fun GameUiOverlayHost(
                 onHireWorker = { viewModel.hireWorker(it) },
                 onBuyFurniture = { viewModel.buyFurniture(it) },
                 onBuyOrSpawnVehicle = { viewModel.buyOrSpawnVehicle(it) },
+                onBuyOrEquipClothing = { viewModel.buyOrEquipClothing(it) },
                 onStartJob = { viewModel.startJob(it) },
                 onToggleRamadan = { viewModel.toggleRamadanPreview() },
                 onSleepAtHome = { viewModel.sleepAtHome() },

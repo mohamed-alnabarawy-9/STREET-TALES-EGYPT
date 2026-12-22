@@ -24,10 +24,14 @@ object NpcDialogueSystem {
     fun openGreeting(npc: NpcEntity, player: PlayerState, calendar: CalendarState): DialogueSession {
         val lastMem = npc.memories.lastOrNull()
         val ramadanPrefix = if (calendar.currentEvent.isRamadan) "رمضان كريم يا " else "أهلاً يا "
-        val title = if (npc.knowsPlayerName) player.appearance.name else when (npc.personality) {
-            NpcPersonality.GRUMPY -> "باشا"
-            NpcPersonality.RESERVED -> "أستاذ"
-            else -> "معلم"
+        val title = if (npc.knowsPlayerName || player.appearance.hasEnteredName) {
+            player.appearance.name
+        } else {
+            when (npc.personality) {
+                NpcPersonality.GRUMPY -> "باشا"
+                NpcPersonality.RESERVED -> "أستاذ"
+                else -> "معلم"
+            }
         }
 
         val greeting = when {
@@ -40,7 +44,7 @@ object NpcDialogueSystem {
             lastMem != null && lastMem.sentiment < 0 ->
                 "آه.. إزيك يا $title. لسه متضايق شوية من الكلام اللي فات، بس خير."
             npc.id == "npc_sayed" ->
-                "${ramadanPrefix}$title! نورت قهوة البركة.. تفضل اقعد، تشرب شاي بالنعناع ولا قهوة؟"
+                "${ramadanPrefix}$title! نورت قهوة البركة.. تفضل ادخل واقعد، تشرب شاي بالنعناع ولا قهوة؟"
             npc.id == "npc_youssef" ->
                 "فينك يا ${player.appearance.name}! وحشتني يا صاحبي، عامل إيه في الشغل والدنيا؟"
             npc.id == "npc_hassan" ->
@@ -48,7 +52,11 @@ object NpcDialogueSystem {
             npc.id == "npc_nadia" ->
                 "${ramadanPrefix}$title.. لو حابب تشوف أفكار ديكور لبيتك أو نتكلم شوية، أهلاً بيك."
             npc.id == "npc_gamal" ->
-                "السلام عليكم ورحمة الله يا بني. ${if (calendar.currentEvent.isRamadan) "تقبل الله صيامك وقيامك." else "ربنا يبارك في يومك."}"
+                "السلام عليكم ورحمة الله يا $title. ${if (calendar.currentEvent.isRamadan) "تقبل الله صيامك وقيامك." else "ربنا يبارك في يومك."}"
+            npc.id == "npc_giza_guide" ->
+                "نورت أهرامات الجيزة يا $title! لو حابب تعرف تاريخ خوفو وخفرع ومنقرع وأبو الهول أو تشتغل نقل سياحي أنا هنا."
+            npc.id == "npc_tanta_merchant" ->
+                "أهلاً بيك في طنطا والغربية يا $title! الطريق الزراعي سهل ورايق، تحب نعمل صفقة بضائع؟"
             else ->
                 "${ramadanPrefix}$title! أنا ${npc.name} (${npc.roleTitle}). محتاج مساعدة في حاجة؟"
         }

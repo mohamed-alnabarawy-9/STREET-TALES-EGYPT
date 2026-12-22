@@ -47,6 +47,13 @@ class HekayatGLRenderer(
     private lateinit var domeMesh: GpuMesh
     private lateinit var sphereMesh: GpuMesh
     private lateinit var waterMesh: GpuMesh
+    private lateinit var capsuleMesh: GpuMesh
+    private lateinit var torsoMaleMesh: GpuMesh
+    private lateinit var torsoFemaleMesh: GpuMesh
+    private lateinit var headMesh: GpuMesh
+    private lateinit var dressMesh: GpuMesh
+    private lateinit var roundedBoxMesh: GpuMesh
+    private lateinit var wedgeCabinMesh: GpuMesh
 
     private val projMatrix = FloatArray(16)
     private val viewMatrix = FloatArray(16)
@@ -99,7 +106,7 @@ class HekayatGLRenderer(
     override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
         GLES20.glViewport(0, 0, width, height)
         val aspect = width.toFloat() / height.coerceAtLeast(1).toFloat()
-        Matrix.perspectiveM(projMatrix, 0, 56f, aspect, 0.25f, 340f)
+        Matrix.perspectiveM(projMatrix, 0, 56f, aspect, 0.25f, 460f)
     }
 
     override fun onDrawFrame(gl: GL10?) {
@@ -124,11 +131,18 @@ class HekayatGLRenderer(
                     boxMesh = MeshBuilder.createBox()
                     planeMesh = MeshBuilder.createPlane()
                     signMesh = MeshBuilder.createSignQuad()
-                    cylinderMesh = MeshBuilder.createCylinder(12, 1f)
-                    taperCylMesh = MeshBuilder.createCylinder(10, 0.55f)
+                    cylinderMesh = MeshBuilder.createCylinder(14, 1f)
+                    taperCylMesh = MeshBuilder.createCylinder(12, 0.55f)
                     domeMesh = MeshBuilder.createMosqueDome(8, 16)
-                    sphereMesh = MeshBuilder.createSphere(8, 14)
+                    sphereMesh = MeshBuilder.createSphere(10, 16)
                     waterMesh = MeshBuilder.createWaterGrid(18, 12)
+                    capsuleMesh = MeshBuilder.createCapsule(10, 14, 0.5f, 0.42f)
+                    torsoMaleMesh = MeshBuilder.createTorso(isFemale = false, stacks = 12, slices = 18)
+                    torsoFemaleMesh = MeshBuilder.createTorso(isFemale = true, stacks = 12, slices = 18)
+                    headMesh = MeshBuilder.createHead(stacks = 12, slices = 18)
+                    dressMesh = MeshBuilder.createDressSkirt(stacks = 10, slices = 18)
+                    roundedBoxMesh = MeshBuilder.createRoundedBox(stacks = 10, slices = 18, sharpness = 0.28f)
+                    wedgeCabinMesh = MeshBuilder.createWedgeCabin()
                 }
                 5 -> textures = TextureBundle(context, startDelayMs = 250L)
             }
@@ -166,10 +180,10 @@ class HekayatGLRenderer(
         // 2. Prepare world shader shared uniforms
         worldShader.use()
         val fogDensity = when {
-            st.detention.isDetained || st.player.isInsideHome -> 0.006f
-            quality.drawDistance < 100f -> 0.011f
-            quality.drawDistance < 150f -> 0.0075f
-            else -> 0.0052f
+            st.detention.isDetained || st.player.isInsideHome || st.player.isInsideCafe -> 0.006f
+            quality.drawDistance < 100f -> 0.0095f
+            quality.drawDistance < 150f -> 0.0062f
+            else -> 0.0038f
         }
         GLES20.glUniform3f(worldShader.unif("uSunDir"), atm.sunDirX, atm.sunDirY, atm.sunDirZ)
         GLES20.glUniform3f(worldShader.unif("uSunColor"), atm.sunR, atm.sunG, atm.sunB)
@@ -191,9 +205,16 @@ class HekayatGLRenderer(
             return
         }
 
-        // 3. Exterior Egyptian City
+        if (st.player.isInsideCafe) {
+            drawCafeInterior(st, atm)
+            drawPlayerCharacter(st)
+            return
+        }
+
+        // 3. Connected Egyptian World (Cairo + Giza/Pyramids + Nile Bridge + Gharbia/Tanta)
         drawGroundAndRoads()
         drawNileCorniche(atm)
+        drawNileBridgeAndGharbia(atm)
         drawDistantCairoSkyline(atm)
         drawBuildings(st, atm, quality.drawDistance, quality.detailBuildings)
         drawCafeVeranda(atm)
@@ -205,10 +226,10 @@ class HekayatGLRenderer(
         }
         drawVehicles(st, atm, quality.drawDistance, quality.showShadows)
         drawNpcs(st, quality.drawDistance, quality.maxActiveNpcs, quality.showShadows)
-        if (st.cameraMode != CameraMode.FIRST_PERSON || st.player.currentVehicleId != null) {
-            if (st.player.currentVehicleId == null) {
-                drawPlayerCharacter(st)
-            }
+        val hidePlayerInFirstPerson = st.cameraMode == CameraMode.FIRST_PERSON &&
+            st.screen == GameScreen.PLAYING && st.player.currentVehicleId == null
+        if (!hidePlayerInFirstPerson && st.player.currentVehicleId == null) {
+            drawPlayerCharacter(st)
         }
         drawMissionBeacon(st)
     }
@@ -231,15 +252,17 @@ class HekayatGLRenderer(
     }
 
     private fun updateCamera(st: GameUiState, dt: Float) {
-        if (st.screen == GameScreen.TITLE) {
-            val ang = animTime * 0.12f + 0.55f
-            val r = 46f
-            val tx = sin(ang) * r
-            val tz = 8f + cos(ang) * r
-            val ty = 14.5f + sin(animTime * 0.25f) * 2.2f
-            camX = tx; camY = ty; camZ = tz
-            lookX = 0f; lookY = 6.5f; lookZ = -16f
-            Matrix.setLookAtM(viewMatrix, 0, camX, camY, camZ, 0f, 6.5f, -16f, 0f, 1f, 0f)
+        if (st.screen == GameScreen.TITLE || st.screen == GameScreen.NAME_INPUT || st.screen == GameScreen.LOADING) {
+            // Hero street framing: main character (red cap + denim overalls) prominent in foreground with lively Cairo behind!
+            val p = st.player
+            val swayX = sin(animTime * 0.28f) * 1.1f
+            camX = p.x + 2.1f + swayX
+            camY = 2.05f + sin(animTime * 0.4f) * 0.14f
+            camZ = p.z + 5.2f
+            lookX = p.x - 1.2f
+            lookY = 1.65f
+            lookZ = p.z - 14f
+            Matrix.setLookAtM(viewMatrix, 0, camX, camY, camZ, lookX, lookY, lookZ, 0f, 1f, 0f)
             camInitialized = false
             return
         }
@@ -264,13 +287,17 @@ class HekayatGLRenderer(
             return
         }
 
-        if (p.isInsideHome) {
+        if (p.isInsideHome || p.isInsideCafe) {
+            val centerX = if (p.isInsideCafe) EgyptianWorldData.CAFE_INTERIOR_X else EgyptianWorldData.HOME_INTERIOR_X
+            val centerZ = if (p.isInsideCafe) EgyptianWorldData.CAFE_INTERIOR_Z else EgyptianWorldData.HOME_INTERIOR_Z
+            val halfW = (if (p.isInsideCafe) EgyptianWorldData.CAFE_INTERIOR_HALF_W else EgyptianWorldData.HOME_INTERIOR_HALF_W) - 0.6f
+            val halfD = (if (p.isInsideCafe) EgyptianWorldData.CAFE_INTERIOR_HALF_D else EgyptianWorldData.HOME_INTERIOR_HALF_D) - 0.6f
             val yaw = st.cameraYaw
             val pitch = st.cameraPitch.coerceIn(-0.18f, 0.55f)
             val dist = if (st.cameraMode == CameraMode.FIRST_PERSON) 0.1f else 4.2f
-            val tx = (p.x + sin(yaw) * cos(pitch) * dist).coerceIn(EgyptianWorldData.HOME_INTERIOR_X - 5.9f, EgyptianWorldData.HOME_INTERIOR_X + 5.9f)
+            val tx = (p.x + sin(yaw) * cos(pitch) * dist).coerceIn(centerX - halfW, centerX + halfW)
             val ty = (1.65f + sin(pitch) * dist).coerceIn(0.8f, 3.2f)
-            val tz = (p.z + cos(yaw) * cos(pitch) * dist).coerceIn(EgyptianWorldData.HOME_INTERIOR_Z - 4.4f, EgyptianWorldData.HOME_INTERIOR_Z + 4.4f)
+            val tz = (p.z + cos(yaw) * cos(pitch) * dist).coerceIn(centerZ - halfD, centerZ + halfD)
             val lx = if (st.cameraMode == CameraMode.FIRST_PERSON) p.x - sin(yaw) * 4f else p.x
             val lz = if (st.cameraMode == CameraMode.FIRST_PERSON) p.z - cos(yaw) * 4f else p.z
             smoothCamTo(tx, ty, tz, lx, 1.45f, lz, dt, 12f)
@@ -365,12 +392,23 @@ class HekayatGLRenderer(
     }
 
     private fun drawGroundAndRoads() {
-        // Sidewalk/base city ground
+        // Cairo base sidewalk ground
         drawTextured(
-            planeMesh, textures.sidewalk, 0f, -0.02f, -4f,
+            planeMesh, textures.sidewalk, 5f, -0.02f, -4f,
             230f, 1f, 165f, 0f, 0f, 0f,
             0xFFFFFFFF.toInt(), uvX = 32f, uvY = 24f
         )
+
+        // Giza desert warm golden sand (West side surrounding Haram & Pyramids)
+        drawSolid(planeMesh, -172f, -0.03f, -2f, 138f, 1f, 178f, 0f, 0xFFD9BC8C.toInt())
+
+        // Gharbia / Delta lush agricultural fields (North across the Nile Bridge!)
+        drawSolid(planeMesh, 0f, -0.03f, -196f, 240f, 1f, 138f, 0f, 0xFF4F7A42.toInt())
+        // Cultivated darker green patches for realistic Nile Delta look
+        for (px in listOf(-70f, -35f, 35f, 70f)) {
+            drawSolid(planeMesh, px, -0.01f, -210f, 28f, 1f, 34f, 0f, 0xFF3D6532.toInt())
+            drawSolid(planeMesh, px, -0.01f, -168f, 28f, 1f, 22f, 0f, 0xFF5D894C.toInt())
+        }
 
         // Grand Mosque warm stone courtyard plaza
         drawTextured(
@@ -379,40 +417,56 @@ class HekayatGLRenderer(
             0xFFFFFFFF.toInt(), uvX = 8f, uvY = 8f
         )
 
-        // Asphalt Roads from single source of truth
+        // Asphalt Roads & Narrow Cobblestone Alleys from single source of truth
         for (r in EgyptianWorldData.roads) {
             val cx = (r.x1 + r.x2) * 0.5f
             val cz = (r.z1 + r.z2) * 0.5f
             val w = abs(r.x2 - r.x1)
             val d = abs(r.z2 - r.z1)
+            if (r.isNarrowAlley) {
+                // Pedestrian-only warm cobblestone alley + entry bollards signaling no wide vehicles!
+                drawTextured(
+                    planeMesh, textures.plazaTile, cx, 0.04f, cz,
+                    w, 1f, d, 0f, 0f, 0f,
+                    0xFFD8BE9A.toInt(), uvX = 2f, uvY = d / 3f
+                )
+                drawSolid(cylinderMesh, r.x1 + 0.35f, 0.42f, r.z1 + 0.4f, 0.16f, 0.84f, 0.16f, 0f, 0xFF8E2B2B.toInt())
+                drawSolid(cylinderMesh, r.x2 - 0.35f, 0.42f, r.z1 + 0.4f, 0.16f, 0.84f, 0.16f, 0f, 0xFF8E2B2B.toInt())
+                drawSolid(cylinderMesh, r.x1 + 0.35f, 0.42f, r.z2 - 0.4f, 0.16f, 0.84f, 0.16f, 0f, 0xFF8E2B2B.toInt())
+                drawSolid(cylinderMesh, r.x2 - 0.35f, 0.42f, r.z2 - 0.4f, 0.16f, 0.84f, 0.16f, 0f, 0xFF8E2B2B.toInt())
+                continue
+            }
+
             drawTextured(
                 planeMesh, textures.asphalt, cx, 0.03f, cz,
                 w, 1f, d, 0f, 0f, 0f,
                 0xFFFFFFFF.toInt(), uvX = w / 8f, uvY = d / 8f
             )
 
-            // Dashed yellow/white Egyptian lane dividers
+            // Dashed yellow Egyptian lane dividers
             if (!r.isVertical) {
-                var sx = -96f
-                while (sx <= 96f) {
+                var sx = r.x1 + 6f
+                while (sx <= r.x2 - 6f) {
                     drawSolid(planeMesh, sx, 0.05f, cz, 3.2f, 1f, 0.24f, 0f, 0xFFE6C55C.toInt())
-                    sx += 8.5f
+                    sx += 9.0f
                 }
-                // Classic Egyptian black-and-white painted curb strips along edges
-                var kx = -98f
-                var white = true
-                while (kx <= 98f) {
-                    val col = if (white) 0xFFEAE6DF.toInt() else 0xFF1F2227.toInt()
-                    drawSolid(boxMesh, kx, 0.12f, r.z1 - 0.25f, 2.2f, 0.24f, 0.45f, 0f, col)
-                    drawSolid(boxMesh, kx, 0.12f, r.z2 + 0.25f, 2.2f, 0.24f, 0.45f, 0f, col)
-                    white = !white
-                    kx += 2.2f
+                // Classic Egyptian black-and-white painted curb strips along main Cairo/Haram roads
+                if (cz > -80f) {
+                    var kx = -100f
+                    var white = true
+                    while (kx <= 102f) {
+                        val col = if (white) 0xFFEAE6DF.toInt() else 0xFF1F2227.toInt()
+                        drawSolid(boxMesh, kx, 0.12f, r.z1 - 0.25f, 2.2f, 0.24f, 0.45f, 0f, col)
+                        drawSolid(boxMesh, kx, 0.12f, r.z2 + 0.25f, 2.2f, 0.24f, 0.45f, 0f, col)
+                        white = !white
+                        kx += 2.2f
+                    }
                 }
             } else {
-                var sz = -56f
-                while (sz <= 58f) {
+                var sz = r.z1 + 5f
+                while (sz <= r.z2 - 5f) {
                     drawSolid(planeMesh, cx, 0.05f, sz, 0.24f, 1f, 3.2f, 0f, 0xFFE6C55C.toInt())
-                    sz += 8.5f
+                    sz += 9.0f
                 }
             }
         }
@@ -440,24 +494,26 @@ class HekayatGLRenderer(
             planeMesh, textures.plazaTile, 0f, 0.08f, -81.5f,
             220f, 1f, 10.5f, 0f, 0f, 0f, 0xFFEFE6D6.toInt(), uvX = 30f, uvY = 2f
         )
-        // Coastal stone balustrade overlooking the Nile
-        drawSolid(boxMesh, 0f, 0.65f, -86.2f, 220f, 1.3f, 0.65f, 0f, 0xFFDCCBB0.toInt())
+        // Coastal stone balustrade overlooking the Nile (left & right of the drivable Nile Bridge!)
+        drawSolid(boxMesh, -60f, 0.65f, -86.2f, 102f, 1.3f, 0.65f, 0f, 0xFFDCCBB0.toInt())
+        drawSolid(boxMesh, 60f, 0.65f, -86.2f, 102f, 1.3f, 0.65f, 0f, 0xFFDCCBB0.toInt())
         var bx = -100f
         while (bx <= 100f) {
-            drawSolid(boxMesh, bx, 0.95f, -86.2f, 0.85f, 1.9f, 0.85f, 0f, 0xFFC5B194.toInt())
-            // Wooden benches facing the Nile view
-            if (bx % 20f == 0f) {
-                drawSolid(boxMesh, bx, 0.5f, -83.8f, 2.4f, 0.14f, 0.65f, 0f, 0xFF6B4226.toInt())
-                drawSolid(boxMesh, bx, 0.85f, -83.45f, 2.4f, 0.55f, 0.12f, 0f, 0xFF6B4226.toInt())
+            if (abs(bx) > 10f) {
+                drawSolid(boxMesh, bx, 0.95f, -86.2f, 0.85f, 1.9f, 0.85f, 0f, 0xFFC5B194.toInt())
+                if (bx % 20f == 0f) {
+                    drawSolid(boxMesh, bx, 0.5f, -83.8f, 2.4f, 0.14f, 0.65f, 0f, 0xFF6B4226.toInt())
+                    drawSolid(boxMesh, bx, 0.85f, -83.45f, 2.4f, 0.55f, 0.12f, 0f, 0xFF6B4226.toInt())
+                }
             }
             bx += 10f
         }
 
-        // Animated Nile / Mediterranean Water surface
+        // Animated Nile Water surface strictly inside the river channel (so Gharbia sits on dry land across the bridge!)
         waterShader.use()
         Matrix.setIdentityM(modelMatrix, 0)
-        Matrix.translateM(modelMatrix, 0, 0f, -0.9f, -152f)
-        Matrix.scaleM(modelMatrix, 0, 320f, 1f, 134f)
+        Matrix.translateM(modelMatrix, 0, -20f, -0.85f, -106.25f)
+        Matrix.scaleM(modelMatrix, 0, 380f, 1f, 40f)
         Matrix.multiplyMM(mvpMatrix, 0, vpMatrix, 0, modelMatrix, 0)
         GLES20.glUniformMatrix4fv(waterShader.unif("uMVP"), 1, false, mvpMatrix, 0)
         GLES20.glUniformMatrix4fv(waterShader.unif("uModel"), 1, false, modelMatrix, 0)
@@ -465,50 +521,69 @@ class HekayatGLRenderer(
         GLES20.glUniform3f(waterShader.unif("uSunDir"), atm.sunDirX, atm.sunDirY, atm.sunDirZ)
         GLES20.glUniform3f(waterShader.unif("uSunColor"), atm.sunR, atm.sunG, atm.sunB)
         GLES20.glUniform3f(waterShader.unif("uFogColor"), atm.fogR, atm.fogG, atm.fogB)
-        GLES20.glUniform1f(waterShader.unif("uFogDensity"), 0.0055f)
+        GLES20.glUniform1f(waterShader.unif("uFogDensity"), 0.0042f)
         GLES20.glUniform3f(waterShader.unif("uCamPos"), camX, camY, camZ)
         GLES20.glUniform1f(waterShader.unif("uNightFactor"), atm.nightFactor)
         waterMesh.draw(waterShader.attr("aPos"), -1, waterShader.attr("aUv"))
 
-        // Restore world shader for subsequent draws
         worldShader.use()
 
         // Drifting Egyptian Felucca sailboats on the Nile!
-        val felX = sin(animTime * 0.08f) * 35f - 8f
-        drawFelucca(felX, -108f, 1.4f + sin(animTime * 0.08f) * 0.25f)
-        val fel2X = -sin(animTime * 0.055f + 1.2f) * 42f + 26f
-        drawFelucca(fel2X, -124f, -1.6f)
+        val felX = sin(animTime * 0.08f) * 28f - 42f
+        drawFelucca(felX, -105f, 1.4f + sin(animTime * 0.08f) * 0.25f)
+        val fel2X = -sin(animTime * 0.055f + 1.2f) * 32f + 46f
+        drawFelucca(fel2X, -112f, -1.6f)
+    }
+
+    private fun drawNileBridgeAndGharbia(atm: AtmosphereLighting) {
+        // Wide drivable Nile Bridge (Cairo <-> Delta Highway & Gharbia/Tanta)
+        val bridgeMidZ = -106.25f
+        val bridgeLen = 44f
+        // Bridge concrete deck + asphalt road surface
+        drawSolid(boxMesh, 0f, -0.35f, bridgeMidZ, 18.2f, 0.72f, bridgeLen, 0f, 0xFFBEB6AA.toInt())
+        drawTextured(planeMesh, textures.asphalt, 0f, 0.04f, bridgeMidZ, 16.6f, 1f, bridgeLen, 0f, 0f, 0f, 0xFFFFFFFF.toInt(), uvX = 2f, uvY = 5f)
+        // Side stone railings & brass lion/lantern pillars
+        for (sx in listOf(-8.5f, 8.5f)) {
+            drawSolid(boxMesh, sx, 0.72f, bridgeMidZ, 0.6f, 1.35f, bridgeLen, 0f, 0xFFD9CDB8.toInt())
+            for (pz in listOf(-92f, -106f, -120f)) {
+                drawSolid(cylinderMesh, sx, 1.85f, pz, 0.65f, 3.6f, 0.65f, 0f, 0xFFC5B194.toInt())
+                drawSolid(sphereMesh, sx, 3.8f, pz, 0.36f, 0.36f, 0.36f, 0f, 0xFFFFD37A.toInt(), emissive = 0.2f + atm.lampIntensity * 1.1f)
+            }
+        }
+        // Bridge piers reaching down into the Nile
+        for (pz in listOf(-96f, -116f)) {
+            drawSolid(boxMesh, -7.2f, -2.5f, pz, 2.2f, 4.6f, 3.0f, 0f, 0xFF9C9486.toInt())
+            drawSolid(boxMesh, 7.2f, -2.5f, pz, 2.2f, 4.6f, 3.0f, 0f, 0xFF9C9486.toInt())
+        }
     }
 
     private fun drawFelucca(x: Float, z: Float, yawRad: Float) {
         val bob = sin(animTime * 1.9f + x * 0.1f) * 0.14f
         drawSolid(boxMesh, x, -0.45f + bob, z, 2.2f, 0.8f, 7.2f, yawRad, 0xFF5D3A24.toInt())
         drawSolid(cylinderMesh, x, 3.2f + bob, z, 0.16f, 6.8f, 0.16f, yawRad, 0xFF3E2617.toInt())
-        // Iconic white triangular sail approximated by tilted quad
         drawSolid(boxMesh, x, 3.5f + bob, z - 0.9f, 0.1f, 5.2f, 3.4f, yawRad + 0.12f, 0xFFF7F2E7.toInt())
     }
 
     private fun drawDistantCairoSkyline(atm: AtmosphereLighting) {
-        // Distant far bank across the Nile + Iconic Cairo Tower silhouette!
-        drawSolid(planeMesh, 0f, -0.2f, -218f, 320f, 1f, 32f, 0f, 0xFF8C7A63.toInt())
-        // Cairo Tower landmark across the Nile
-        drawSolid(taperCylMesh, -18f, 22f, -210f, 7.5f, 44f, 7.5f, 0f, 0xFFC5B9A6.toInt())
-        drawSolid(cylinderMesh, -18f, 45f, -210f, 9.5f, 3.5f, 9.5f, 0f, 0xFFD9CDBA.toInt())
-        drawSolid(sphereMesh, -18f, 49f, -210f, 1.4f, 1.4f, 1.4f, 0f, 0xFFFF5555.toInt(), emissive = 0.8f)
+        // Distant Nile horizon ridge & Iconic Cairo Tower landmark beyond Gharbia!
+        drawSolid(planeMesh, 0f, -0.2f, -268f, 380f, 1f, 36f, 0f, 0xFF8C7A63.toInt())
+        drawSolid(taperCylMesh, -18f, 22f, -260f, 7.5f, 44f, 7.5f, 0f, 0xFFC5B9A6.toInt())
+        drawSolid(cylinderMesh, -18f, 45f, -260f, 9.5f, 3.5f, 9.5f, 0f, 0xFFD9CDBA.toInt())
+        drawSolid(sphereMesh, -18f, 49f, -260f, 1.4f, 1.4f, 1.4f, 0f, 0xFFFF5555.toInt(), emissive = 0.8f)
 
-        // Subtle skyline apartment blocks across the river
         val heights = floatArrayOf(18f, 28f, 15f, 34f, 22f, 26f, 19f, 30f, 16f, 24f)
         for (i in heights.indices) {
             val sx = -95f + i * 21f
             val h = heights[i]
-            drawSolid(boxMesh, sx, h * 0.5f, -214f, 16f, h, 12f, 0f, if (atm.nightFactor > 0.5f) 0xFF283040.toInt() else 0xFFB8A994.toInt())
+            drawSolid(boxMesh, sx, h * 0.5f, -264f, 16f, h, 12f, 0f, if (atm.nightFactor > 0.5f) 0xFF283040.toInt() else 0xFFB8A994.toInt())
         }
     }
 
     private fun drawBuildings(st: GameUiState, atm: AtmosphereLighting, maxDist: Float, detailBuildings: Boolean) {
         for (b in EgyptianWorldData.buildings) {
             val d = hypot(b.x - camX, b.z - camZ)
-            if (d > maxDist + 28f) continue
+            val isMonument = b.style == BuildingStyle.PYRAMID_GREAT || b.style == BuildingStyle.SPHINX_MONUMENT
+            if (!isMonument && d > maxDist + 34f) continue
 
             when (b.style) {
                 BuildingStyle.MOSQUE_MAIN -> drawGrandMosque(b, atm)
@@ -516,9 +591,41 @@ class HekayatGLRenderer(
                 BuildingStyle.KHAN_ARCH -> drawKhanArch(b)
                 BuildingStyle.MARKET_STALL -> drawMarketStall(b)
                 BuildingStyle.GAS_STATION_CANOPY -> drawGasStation(b, atm)
+                BuildingStyle.PYRAMID_GREAT -> drawPyramid(b)
+                BuildingStyle.SPHINX_MONUMENT -> drawSphinx(b)
                 else -> drawCityBuilding(b, atm, st, detailBuildings && d < 68f)
             }
         }
+    }
+
+    private fun drawPyramid(b: WorldBuildingBox) {
+        // Stepped limestone pyramid tiers approximating Khufu/Khafre/Menkaure majestically on the horizon!
+        val tiers = 10
+        val tierH = b.height / tiers
+        for (i in 0 until tiers) {
+            val t = i.toFloat() / tiers
+            val sW = b.width * (1f - t * 0.90f)
+            val sD = b.depth * (1f - t * 0.90f)
+            val col = when {
+                i == tiers - 1 -> 0xFFE3C88E.toInt() // limestone/golden cap
+                i % 2 == 0 -> 0xFFD4B37B.toInt()
+                else -> 0xFFC8A56C.toInt()
+            }
+            drawSolid(boxMesh, b.x, i * tierH + tierH * 0.5f, b.z, sW, tierH * 1.03f, sD, 0f, col)
+        }
+    }
+
+    private fun drawSphinx(b: WorldBuildingBox) {
+        val sandCol = 0xFFC9A66E.toInt()
+        val darkSand = 0xFFA88652.toInt()
+        // Reclining lion body
+        drawSolid(boxMesh, b.x, 2.2f, b.z, 6.2f, 4.4f, 11.5f, 0f, sandCol)
+        // Extended front paws facing east toward Cairo
+        drawSolid(boxMesh, b.x - 1.9f, 1.0f, b.z - 7.0f, 1.6f, 2.0f, 4.6f, 0f, darkSand)
+        drawSolid(boxMesh, b.x + 1.9f, 1.0f, b.z - 7.0f, 1.6f, 2.0f, 4.6f, 0f, darkSand)
+        // Iconic Nemes headdress & head
+        drawSolid(boxMesh, b.x, 5.8f, b.z - 3.6f, 4.2f, 2.8f, 3.2f, 0f, darkSand)
+        drawSolid(sphereMesh, b.x, 6.0f, b.z - 4.4f, 2.6f, 3.0f, 2.6f, 0f, sandCol)
     }
 
     private fun drawGrandMosque(b: WorldBuildingBox, atm: AtmosphereLighting) {
@@ -676,6 +783,14 @@ class HekayatGLRenderer(
             if (st.canEnterHome) {
                 drawSolid(sphereMesh, b.x, 0.35f, doorZ - 1.1f, 0.55f, 0.15f, 0.55f, 0f, 0xFFF4B942.toInt(), emissive = 0.85f)
             }
+        }
+
+        // Enterable Cafe («قهوة البركة») & Clothes Shop («الحاج فريد للملابس») warm floor markers
+        if (b.isEnterableCafe && st.canEnterCafe) {
+            drawSolid(sphereMesh, b.x, 0.28f, b.z - b.depth * 0.5f - 1.6f, 0.65f, 0.12f, 0.65f, 0f, 0xFF2A9D8F.toInt(), emissive = 0.8f)
+        }
+        if (b.isClothesShop && st.canOpenClothesShop) {
+            drawSolid(sphereMesh, b.x, 0.28f, b.z + b.depth * 0.5f + 1.1f, 0.65f, 0.12f, 0.65f, 0f, 0xFFF4B942.toInt(), emissive = 0.8f)
         }
 
         if (b.signType != SignType.NONE) {
@@ -839,6 +954,9 @@ class HekayatGLRenderer(
         val pitchDeg = Math.toDegrees(v.pitchTilt.toDouble()).toFloat()
         val rollDeg = Math.toDegrees(v.rollTilt.toDouble()).toFloat()
         val bounce = v.suspensionOffset
+        val doorAng = v.doorOpenProgress * 58f
+        val bodyColor = applyDamageTint(v.colorHex, v.damageLevel)
+        val accentColor = applyDamageTint(v.accentHex, v.damageLevel * 0.6f)
 
         if (showShadows) {
             drawSolid(boxMesh, v.x, 0.06f, v.z, spec.width * 1.06f, 0.02f, spec.length * 1.04f, v.yaw, 0x55000000)
@@ -847,84 +965,184 @@ class HekayatGLRenderer(
         val yBase = 0.36f + bounce
         when (spec) {
             VehicleType.TUK_TUK -> {
-                // Iconic Egyptian black-and-yellow 3-wheel Tuk-Tuk!
-                drawVehiclePart(v, yawDeg, pitchDeg, rollDeg, 0f, yBase + 0.38f, 0.15f, 1.4f, 0.65f, 2.25f, v.colorHex, 0.55f)
-                // Yellow rounded canopy roof
-                drawVehiclePart(v, yawDeg, pitchDeg, rollDeg, 0f, yBase + 1.15f, 0.25f, 1.42f, 0.85f, 2.0f, v.accentHex, 0.35f)
-                // Windshield
-                drawVehiclePart(v, yawDeg, pitchDeg, rollDeg, 0f, yBase + 1.08f, -0.78f, 1.18f, 0.62f, 0.1f, 0xFF8ECAE6.toInt(), 0.85f)
-                // Single front wheel + twin rear wheels
-                drawWheel(v, yawDeg, 0f, 0.30f, -1.05f, 0.30f, 0.18f)
-                drawWheel(v, yawDeg, -0.68f, 0.30f, 0.78f, 0.30f, 0.2f)
-                drawWheel(v, yawDeg, 0.68f, 0.30f, 0.78f, 0.30f, 0.2f)
-                drawHeadlights(v, yawDeg, pitchDeg, rollDeg, 0.45f, yBase + 0.55f, -1.02f, atm)
+                // Type 1: Black & Yellow classic Egyptian 3-wheel Tuk-Tuk (smooth rounded body + curved canopy)
+                drawVehiclePart(v, yawDeg, pitchDeg, rollDeg, 0f, yBase + 0.36f, 0.16f, 1.44f, 0.64f, 2.28f, bodyColor, 0.62f, mesh = roundedBoxMesh)
+                drawVehiclePart(v, yawDeg, pitchDeg, rollDeg, 0f, yBase + 1.10f, 0.26f, 1.46f, 0.88f, 2.02f, accentColor, 0.40f, mesh = roundedBoxMesh)
+                drawVehiclePart(v, yawDeg, pitchDeg, rollDeg, 0f, yBase + 0.96f, -0.78f, 1.18f, 0.56f, 0.10f, 0xFF8ECAE6.toInt(), 0.92f, mesh = roundedBoxMesh)
+                drawVehiclePart(v, yawDeg, pitchDeg, rollDeg, 0f, yBase + 0.40f, -1.04f, 0.68f, 0.24f, 0.22f, accentColor, 0.5f, mesh = roundedBoxMesh)
+                drawWheel(v, yawDeg, 0f, 0.30f, -1.06f, 0.30f, 0.18f, isFront = true)
+                drawWheel(v, yawDeg, -0.68f, 0.30f, 0.78f, 0.30f, 0.20f)
+                drawWheel(v, yawDeg, 0.68f, 0.30f, 0.78f, 0.30f, 0.20f)
+                drawHeadlights(v, yawDeg, pitchDeg, rollDeg, 0.46f, yBase + 0.52f, -1.08f, atm)
+            }
+            VehicleType.TUK_TUK_BLUE -> {
+                // Type 2: Blue & Yellow Tuk-Tuk with wider rounded canopy & chrome front bumper
+                drawVehiclePart(v, yawDeg, pitchDeg, rollDeg, 0f, yBase + 0.38f, 0.14f, 1.48f, 0.68f, 2.36f, bodyColor, 0.64f, mesh = roundedBoxMesh)
+                drawVehiclePart(v, yawDeg, pitchDeg, rollDeg, 0f, yBase + 1.14f, 0.22f, 1.50f, 0.90f, 2.10f, accentColor, 0.44f, mesh = roundedBoxMesh)
+                drawVehiclePart(v, yawDeg, pitchDeg, rollDeg, 0f, yBase + 1.00f, 1.14f, 1.46f, 0.60f, 0.28f, bodyColor, 0.55f, mesh = roundedBoxMesh)
+                drawVehiclePart(v, yawDeg, pitchDeg, rollDeg, 0f, yBase + 0.98f, -0.84f, 1.24f, 0.62f, 0.10f, 0xFF9AD4EA.toInt(), 0.92f, mesh = roundedBoxMesh)
+                drawVehiclePart(v, yawDeg, pitchDeg, rollDeg, 0f, yBase + 0.24f, -1.24f, 1.14f, 0.12f, 0.16f, 0xFFD9DEE6.toInt(), 0.95f, mesh = roundedBoxMesh)
+                drawWheel(v, yawDeg, 0f, 0.31f, -1.08f, 0.31f, 0.19f, isFront = true)
+                drawWheel(v, yawDeg, -0.70f, 0.31f, 0.82f, 0.31f, 0.21f)
+                drawWheel(v, yawDeg, 0.70f, 0.31f, 0.82f, 0.31f, 0.21f)
+                drawHeadlights(v, yawDeg, pitchDeg, rollDeg, 0.48f, yBase + 0.54f, -1.12f, atm)
             }
             VehicleType.MOTORCYCLE -> {
-                // Detailed Egyptian red cargo motorcycle/tricycle (reference match: round ribbed chrome headlight, orange blinkers, red shocks, mirrors, cargo box!)
-                drawVehiclePart(v, yawDeg, pitchDeg, rollDeg, 0f, yBase + 0.36f, -0.05f, 0.48f, 0.46f, 1.25f, 0xFFAA1E22.toInt(), 0.72f)
-                // Rear red cargo box
-                drawVehiclePart(v, yawDeg, pitchDeg, rollDeg, 0f, yBase + 0.56f, 0.72f, 0.96f, 0.52f, 0.82f, 0xFF9E1C20.toInt(), 0.55f)
-                // Front chrome forks + red shock absorber springs
-                drawVehiclePart(v, yawDeg, pitchDeg, rollDeg, -0.18f, yBase + 0.45f, -0.68f, 0.08f, 0.56f, 0.08f, 0xFFD9DEE6.toInt(), 0.92f)
-                drawVehiclePart(v, yawDeg, pitchDeg, rollDeg, 0.18f, yBase + 0.45f, -0.68f, 0.08f, 0.56f, 0.08f, 0xFFD9DEE6.toInt(), 0.92f)
-                drawVehiclePart(v, yawDeg, pitchDeg, rollDeg, -0.18f, yBase + 0.38f, -0.68f, 0.13f, 0.24f, 0.13f, 0xFFD62828.toInt(), 0.6f)
-                drawVehiclePart(v, yawDeg, pitchDeg, rollDeg, 0.18f, yBase + 0.38f, -0.68f, 0.13f, 0.24f, 0.13f, 0xFFD62828.toInt(), 0.6f)
-                // Wide chrome handlebars + dark grips + round mirrors
-                drawVehiclePart(v, yawDeg, pitchDeg, rollDeg, 0f, yBase + 0.84f, -0.56f, 0.88f, 0.07f, 0.08f, 0xFFDCE2EA.toInt(), 0.95f)
-                drawVehiclePart(v, yawDeg, pitchDeg, rollDeg, -0.44f, yBase + 1.02f, -0.56f, 0.18f, 0.18f, 0.05f, 0xFF1A1D22.toInt(), 0.8f)
-                drawVehiclePart(v, yawDeg, pitchDeg, rollDeg, 0.44f, yBase + 1.02f, -0.56f, 0.18f, 0.18f, 0.05f, 0xFF1A1D22.toInt(), 0.8f)
-                // Big round ribbed headlight + amber blinkers
-                drawVehiclePart(v, yawDeg, pitchDeg, rollDeg, 0f, yBase + 0.66f, -0.82f, 0.36f, 0.34f, 0.20f, 0xFFD9DEE6.toInt(), 0.9f)
-                drawVehiclePart(v, yawDeg, pitchDeg, rollDeg, 0f, yBase + 0.66f, -0.92f, 0.28f, 0.28f, 0.06f, 0xFFFFF8DC.toInt(), 0.9f, emissive = if (v.lightsOn || atm.lampIntensity > 0.2f) 1.3f else 0.35f)
-                drawVehiclePart(v, yawDeg, pitchDeg, rollDeg, -0.28f, yBase + 0.56f, -0.82f, 0.12f, 0.12f, 0.10f, 0xFFFF8800.toInt(), 0.7f, emissive = 0.55f)
-                drawVehiclePart(v, yawDeg, pitchDeg, rollDeg, 0.28f, yBase + 0.56f, -0.82f, 0.12f, 0.12f, 0.10f, 0xFFFF8800.toInt(), 0.7f, emissive = 0.55f)
-                drawWheel(v, yawDeg, 0f, 0.34f, -0.78f, 0.34f, 0.14f)
-                drawWheel(v, yawDeg, -0.38f, 0.34f, 0.78f, 0.34f, 0.16f)
-                drawWheel(v, yawDeg, 0.38f, 0.34f, 0.78f, 0.34f, 0.16f)
+                // Classic red street motorcycle with smooth teardrop tank & round chrome headlight
+                drawVehiclePart(v, yawDeg, pitchDeg, rollDeg, 0f, yBase + 0.42f, -0.18f, 0.36f, 0.30f, 0.68f, bodyColor, 0.88f, mesh = sphereMesh)
+                drawVehiclePart(v, yawDeg, pitchDeg, rollDeg, 0f, yBase + 0.36f, 0.42f, 0.32f, 0.18f, 0.82f, 0xFF1A1D22.toInt(), 0.3f, mesh = roundedBoxMesh)
+                drawVehiclePart(v, yawDeg, pitchDeg, rollDeg, 0f, yBase + 0.16f, 0.0f, 0.26f, 0.32f, 0.54f, 0xFF9EA7B3.toInt(), 0.85f, mesh = roundedBoxMesh)
+                drawVehiclePart(v, yawDeg, pitchDeg, rollDeg, 0.20f, yBase + 0.12f, 0.52f, 0.10f, 0.10f, 1.12f, 0xFFDCE2EA.toInt(), 0.95f, mesh = capsuleMesh)
+                drawVehiclePart(v, yawDeg, pitchDeg, rollDeg, -0.14f, yBase + 0.42f, -0.72f, 0.06f, 0.66f, 0.06f, 0xFFD9DEE6.toInt(), 0.95f, mesh = cylinderMesh)
+                drawVehiclePart(v, yawDeg, pitchDeg, rollDeg, 0.14f, yBase + 0.42f, -0.72f, 0.06f, 0.66f, 0.06f, 0xFFD9DEE6.toInt(), 0.95f, mesh = cylinderMesh)
+                drawVehiclePart(v, yawDeg, pitchDeg, rollDeg, 0f, yBase + 0.82f, -0.60f, 0.86f, 0.06f, 0.08f, 0xFFDCE2EA.toInt(), 0.95f, mesh = roundedBoxMesh)
+                drawVehiclePart(v, yawDeg, pitchDeg, rollDeg, -0.40f, yBase + 0.98f, -0.60f, 0.15f, 0.15f, 0.05f, 0xFF181A1F.toInt(), 0.9f, mesh = sphereMesh)
+                drawVehiclePart(v, yawDeg, pitchDeg, rollDeg, 0.40f, yBase + 0.98f, -0.60f, 0.15f, 0.15f, 0.05f, 0xFF181A1F.toInt(), 0.9f, mesh = sphereMesh)
+                drawVehiclePart(v, yawDeg, pitchDeg, rollDeg, 0f, yBase + 0.62f, -0.84f, 0.28f, 0.28f, 0.22f, 0xFFD9DEE6.toInt(), 0.95f, mesh = sphereMesh)
+                drawVehiclePart(v, yawDeg, pitchDeg, rollDeg, 0f, yBase + 0.62f, -0.94f, 0.22f, 0.22f, 0.06f, 0xFFFFF8DC.toInt(), 0.9f, emissive = if (v.lightsOn || atm.lampIntensity > 0.2f) 1.35f else 0.35f, mesh = sphereMesh)
+                drawVehiclePart(v, yawDeg, pitchDeg, rollDeg, -0.22f, yBase + 0.56f, -0.82f, 0.09f, 0.09f, 0.08f, 0xFFFF8800.toInt(), 0.7f, emissive = 0.5f, mesh = sphereMesh)
+                drawVehiclePart(v, yawDeg, pitchDeg, rollDeg, 0.22f, yBase + 0.56f, -0.82f, 0.09f, 0.09f, 0.08f, 0xFFFF8800.toInt(), 0.7f, emissive = 0.5f, mesh = sphereMesh)
+                drawWheel(v, yawDeg, 0f, 0.33f, -0.82f, 0.33f, 0.11f, isFront = true)
+                drawWheel(v, yawDeg, 0f, 0.33f, 0.80f, 0.33f, 0.13f)
             }
             VehicleType.MICROBUS -> {
-                drawVehiclePart(v, yawDeg, pitchDeg, rollDeg, 0f, yBase + 0.85f, 0f, spec.width, 1.55f, spec.length, v.colorHex, 0.45f)
-                drawVehiclePart(v, yawDeg, pitchDeg, rollDeg, 0f, yBase + 0.68f, 0f, spec.width + 0.04f, 0.28f, spec.length + 0.04f, v.accentHex, 0.4f)
-                // Windows band
-                drawVehiclePart(v, yawDeg, pitchDeg, rollDeg, 0f, yBase + 1.25f, 0f, spec.width + 0.03f, 0.52f, spec.length * 0.82f, 0xFF223344.toInt(), 0.9f)
+                // Type 1: White Microbus with bold Blue stripe + rounded contours + sliding side door
+                drawVehiclePart(v, yawDeg, pitchDeg, rollDeg, 0f, yBase + 0.86f, 0f, spec.width, 1.58f, spec.length, bodyColor, 0.52f, mesh = roundedBoxMesh)
+                drawVehiclePart(v, yawDeg, pitchDeg, rollDeg, 0f, yBase + 0.66f, 0f, spec.width + 0.03f, 0.28f, spec.length * 0.97f, accentColor, 0.45f, mesh = roundedBoxMesh)
+                drawVehiclePart(v, yawDeg, pitchDeg, rollDeg, 0f, yBase + 1.24f, 0f, spec.width + 0.02f, 0.52f, spec.length * 0.88f, 0xFF1F3042.toInt(), 0.92f, mesh = roundedBoxMesh)
+                drawVehiclePart(v, yawDeg, pitchDeg, rollDeg, 0f, yBase + 1.72f, 0.35f, spec.width * 0.80f, 0.08f, spec.length * 0.55f, 0xFF6B7480.toInt(), 0.6f, mesh = roundedBoxMesh)
+                drawVehiclePart(v, yawDeg, pitchDeg, rollDeg, spec.width * 0.50f + v.doorOpenProgress * 0.12f, yBase + 0.88f, -0.35f + v.doorOpenProgress * 1.1f, 0.08f, 1.24f, 1.05f, bodyColor, 0.5f, mesh = roundedBoxMesh)
                 drawFourWheels(v, yawDeg, spec.width * 0.46f, spec.length * 0.34f, 0.38f)
-                drawHeadlights(v, yawDeg, pitchDeg, rollDeg, 0.72f, yBase + 0.55f, -spec.length * 0.51f, atm)
+                drawHeadlights(v, yawDeg, pitchDeg, rollDeg, 0.72f, yBase + 0.54f, -spec.length * 0.50f, atm)
+            }
+            VehicleType.PASSENGER_VAN -> {
+                // Type 2: Sleeker Passenger Van with bold Red stripe + smooth sloped nose
+                drawVehiclePart(v, yawDeg, pitchDeg, rollDeg, 0f, yBase + 0.76f, 0.12f, spec.width, 1.40f, spec.length * 0.92f, bodyColor, 0.58f, mesh = roundedBoxMesh)
+                drawVehiclePart(v, yawDeg, pitchDeg, rollDeg, 0f, yBase + 0.48f, -spec.length * 0.40f, spec.width * 0.96f, 0.78f, 1.05f, bodyColor, 0.58f, mesh = roundedBoxMesh)
+                drawVehiclePart(v, yawDeg, pitchDeg, rollDeg, 0f, yBase + 0.58f, 0f, spec.width + 0.03f, 0.24f, spec.length * 0.97f, accentColor, 0.50f, mesh = roundedBoxMesh)
+                drawVehiclePart(v, yawDeg, pitchDeg, rollDeg, 0f, yBase + 1.14f, 0.14f, spec.width + 0.02f, 0.48f, spec.length * 0.78f, 0xFF1D2936.toInt(), 0.95f, mesh = roundedBoxMesh)
+                drawVehiclePart(v, yawDeg, pitchDeg, rollDeg, spec.width * 0.50f + v.doorOpenProgress * 0.12f, yBase + 0.80f, -0.25f + v.doorOpenProgress * 0.95f, 0.08f, 1.10f, 0.98f, accentColor, 0.5f, mesh = roundedBoxMesh)
+                drawFourWheels(v, yawDeg, spec.width * 0.47f, spec.length * 0.34f, 0.36f)
+                drawHeadlights(v, yawDeg, pitchDeg, rollDeg, 0.70f, yBase + 0.48f, -spec.length * 0.50f, atm)
             }
             VehicleType.BUS -> {
-                drawVehiclePart(v, yawDeg, pitchDeg, rollDeg, 0f, yBase + 1.2f, 0f, spec.width, 2.35f, spec.length, v.colorHex, 0.35f)
-                drawVehiclePart(v, yawDeg, pitchDeg, rollDeg, 0f, yBase + 0.58f, 0f, spec.width + 0.04f, 0.72f, spec.length + 0.02f, v.accentHex, 0.35f)
-                drawVehiclePart(v, yawDeg, pitchDeg, rollDeg, 0f, yBase + 1.65f, 0f, spec.width + 0.03f, 0.82f, spec.length * 0.92f, 0xFF1E2D3D.toInt(), 0.95f)
-                drawFourWheels(v, yawDeg, spec.width * 0.48f, spec.length * 0.34f, 0.48f)
-                drawHeadlights(v, yawDeg, pitchDeg, rollDeg, 0.88f, yBase + 0.65f, -spec.length * 0.51f, atm)
+                // City Bus (Rounded White upper + Blue lower body + dual rear axles!)
+                drawVehiclePart(v, yawDeg, pitchDeg, rollDeg, 0f, yBase + 1.32f, 0f, spec.width, 2.48f, spec.length, accentColor, 0.42f, mesh = roundedBoxMesh)
+                drawVehiclePart(v, yawDeg, pitchDeg, rollDeg, 0f, yBase + 0.62f, 0f, spec.width + 0.03f, 0.84f, spec.length * 0.99f, bodyColor, 0.42f, mesh = roundedBoxMesh)
+                drawVehiclePart(v, yawDeg, pitchDeg, rollDeg, 0f, yBase + 1.66f, 0f, spec.width + 0.03f, 0.86f, spec.length * 0.93f, 0xFF1A2838.toInt(), 0.95f, mesh = roundedBoxMesh)
+                drawVehiclePart(v, yawDeg, pitchDeg, rollDeg, 0f, yBase + 2.34f, -spec.length * 0.49f, 1.35f, 0.28f, 0.12f, 0xFFF4B942.toInt(), 0.5f, emissive = 0.65f, mesh = roundedBoxMesh)
+                drawDoorSwing(v, yawDeg, pitchDeg, rollDeg, spec.width * 0.50f, yBase + 1.05f, -spec.length * 0.36f, 0.08f, 1.85f, 0.95f, doorAng, bodyColor)
+                drawWheel(v, yawDeg, -spec.width * 0.48f, 0.48f, -spec.length * 0.34f, 0.48f, 0.28f, isFront = true)
+                drawWheel(v, yawDeg, spec.width * 0.48f, 0.48f, -spec.length * 0.34f, 0.48f, 0.28f, isFront = true)
+                drawWheel(v, yawDeg, -spec.width * 0.48f, 0.48f, spec.length * 0.22f, 0.48f, 0.28f)
+                drawWheel(v, yawDeg, spec.width * 0.48f, 0.48f, spec.length * 0.22f, 0.48f, 0.28f)
+                drawWheel(v, yawDeg, -spec.width * 0.48f, 0.48f, spec.length * 0.36f, 0.48f, 0.28f)
+                drawWheel(v, yawDeg, spec.width * 0.48f, 0.48f, spec.length * 0.36f, 0.48f, 0.28f)
+                drawHeadlights(v, yawDeg, pitchDeg, rollDeg, 0.92f, yBase + 0.62f, -spec.length * 0.50f, atm)
             }
             VehicleType.TRUCK -> {
-                // Cab
-                drawVehiclePart(v, yawDeg, pitchDeg, rollDeg, 0f, yBase + 0.95f, -1.65f, spec.width, 1.65f, 2.2f, v.accentHex, 0.4f)
-                drawVehiclePart(v, yawDeg, pitchDeg, rollDeg, 0f, yBase + 1.25f, -2.1f, spec.width - 0.1f, 0.65f, 1.4f, 0xFF283848.toInt(), 0.85f)
-                // Flatbed cargo tray
-                drawVehiclePart(v, yawDeg, pitchDeg, rollDeg, 0f, yBase + 0.55f, 1.1f, spec.width, 0.85f, 3.6f, v.colorHex, 0.2f)
-                drawFourWheels(v, yawDeg, spec.width * 0.47f, spec.length * 0.34f, 0.45f)
-                drawHeadlights(v, yawDeg, pitchDeg, rollDeg, 0.8f, yBase + 0.6f, -spec.length * 0.51f, atm)
+                // Heavy Semi-Trailer: Contoured Red Cab-Over tractor + long Blue shipping container!
+                drawVehiclePart(v, yawDeg, pitchDeg, rollDeg, 0f, yBase + 1.25f, -3.75f, spec.width * 0.94f, 2.18f, 2.58f, bodyColor, 0.58f, mesh = roundedBoxMesh)
+                drawVehiclePart(v, yawDeg, pitchDeg, rollDeg, 0f, yBase + 1.62f, -4.45f, spec.width * 0.88f, 0.78f, 1.25f, 0xFF1F2F40.toInt(), 0.92f, mesh = roundedBoxMesh)
+                drawVehiclePart(v, yawDeg, pitchDeg, rollDeg, 0f, yBase + 0.45f, -4.96f, spec.width * 0.92f, 0.58f, 0.24f, 0xFF20252C.toInt(), 0.4f, mesh = roundedBoxMesh)
+                drawVehiclePart(v, yawDeg, pitchDeg, rollDeg, 0f, yBase + 0.38f, 0.85f, 1.45f, 0.28f, 7.6f, 0xFF2B313A.toInt(), 0.3f)
+                drawVehiclePart(v, yawDeg, pitchDeg, rollDeg, 0f, yBase + 1.82f, 1.35f, spec.width, 2.65f, 7.4f, accentColor, 0.25f)
+                for (rz in listOf(-1.6f, -0.4f, 0.8f, 2.0f, 3.2f, 4.4f)) {
+                    drawVehiclePart(v, yawDeg, pitchDeg, rollDeg, 0f, yBase + 1.82f, rz, spec.width + 0.08f, 2.52f, 0.14f, 0xFF163B68.toInt(), 0.22f)
+                }
+                drawWheel(v, yawDeg, -spec.width * 0.47f, 0.48f, -4.1f, 0.48f, 0.28f, isFront = true)
+                drawWheel(v, yawDeg, spec.width * 0.47f, 0.48f, -4.1f, 0.48f, 0.28f, isFront = true)
+                drawWheel(v, yawDeg, -spec.width * 0.47f, 0.48f, -2.2f, 0.48f, 0.28f)
+                drawWheel(v, yawDeg, spec.width * 0.47f, 0.48f, -2.2f, 0.48f, 0.28f)
+                drawWheel(v, yawDeg, -spec.width * 0.47f, 0.48f, 2.4f, 0.48f, 0.28f)
+                drawWheel(v, yawDeg, spec.width * 0.47f, 0.48f, 2.4f, 0.48f, 0.28f)
+                drawWheel(v, yawDeg, -spec.width * 0.47f, 0.48f, 3.8f, 0.48f, 0.28f)
+                drawWheel(v, yawDeg, spec.width * 0.47f, 0.48f, 3.8f, 0.48f, 0.28f)
+                drawHeadlights(v, yawDeg, pitchDeg, rollDeg, 0.85f, yBase + 0.58f, -5.06f, atm)
+            }
+            VehicleType.SEDAN_SPORT -> {
+                // Red Sporty Sedan w/ rounded aerodynamic body, sloped glass cabin & spoiler wing!
+                drawVehiclePart(v, yawDeg, pitchDeg, rollDeg, 0f, yBase + 0.36f, 0f, spec.width, 0.62f, spec.length, bodyColor, 0.85f, mesh = roundedBoxMesh)
+                drawVehiclePart(v, yawDeg, pitchDeg, rollDeg, 0f, yBase + 0.88f, 0.16f, spec.width * 0.88f, 0.54f, spec.length * 0.56f, 0xFF17212E.toInt(), 0.96f, mesh = wedgeCabinMesh)
+                drawVehiclePart(v, yawDeg, pitchDeg, rollDeg, 0f, yBase + 1.15f, 0.20f, spec.width * 0.72f, 0.06f, spec.length * 0.32f, bodyColor, 0.88f, mesh = roundedBoxMesh)
+                // Rear sport spoiler wing
+                drawVehiclePart(v, yawDeg, pitchDeg, rollDeg, 0f, yBase + 0.86f, spec.length * 0.44f, spec.width * 0.88f, 0.08f, 0.28f, accentColor, 0.7f, mesh = roundedBoxMesh)
+                drawVehiclePart(v, yawDeg, pitchDeg, rollDeg, -0.58f, yBase + 0.72f, spec.length * 0.44f, 0.08f, 0.20f, 0.14f, accentColor, 0.7f)
+                drawVehiclePart(v, yawDeg, pitchDeg, rollDeg, 0.58f, yBase + 0.72f, spec.length * 0.44f, 0.08f, 0.20f, 0.14f, accentColor, 0.7f)
+                drawDoorSwing(v, yawDeg, pitchDeg, rollDeg, -spec.width * 0.50f, yBase + 0.48f, -0.15f, 0.08f, 0.58f, 1.05f, -doorAng, bodyColor)
+                drawDoorSwing(v, yawDeg, pitchDeg, rollDeg, spec.width * 0.50f, yBase + 0.48f, -0.15f, 0.08f, 0.58f, 1.05f, doorAng, bodyColor)
+                drawFourWheels(v, yawDeg, spec.width * 0.48f, spec.length * 0.33f, 0.36f)
+                drawHeadlights(v, yawDeg, pitchDeg, rollDeg, 0.70f, yBase + 0.38f, -spec.length * 0.50f, atm)
+            }
+            VehicleType.SEDAN_EXEC -> {
+                // Long Black Executive Sedan with smooth sloped greenhouse, chrome beltline & wide luxury grille
+                drawVehiclePart(v, yawDeg, pitchDeg, rollDeg, 0f, yBase + 0.42f, 0f, spec.width, 0.72f, spec.length, bodyColor, 0.90f, mesh = roundedBoxMesh)
+                drawVehiclePart(v, yawDeg, pitchDeg, rollDeg, 0f, yBase + 0.98f, 0.20f, spec.width * 0.88f, 0.58f, spec.length * 0.58f, 0xFF141D28.toInt(), 0.96f, mesh = wedgeCabinMesh)
+                drawVehiclePart(v, yawDeg, pitchDeg, rollDeg, 0f, yBase + 1.27f, 0.24f, spec.width * 0.72f, 0.06f, spec.length * 0.34f, bodyColor, 0.92f, mesh = roundedBoxMesh)
+                drawVehiclePart(v, yawDeg, pitchDeg, rollDeg, 0f, yBase + 0.70f, 0f, spec.width + 0.03f, 0.06f, spec.length * 0.88f, accentColor, 0.95f, mesh = roundedBoxMesh)
+                drawVehiclePart(v, yawDeg, pitchDeg, rollDeg, 0f, yBase + 0.42f, -spec.length * 0.495f, 0.88f, 0.30f, 0.08f, accentColor, 0.95f, mesh = roundedBoxMesh)
+                drawDoorSwing(v, yawDeg, pitchDeg, rollDeg, -spec.width * 0.50f, yBase + 0.52f, -0.15f, 0.08f, 0.62f, 1.15f, -doorAng, bodyColor)
+                drawDoorSwing(v, yawDeg, pitchDeg, rollDeg, spec.width * 0.50f, yBase + 0.52f, -0.15f, 0.08f, 0.62f, 1.15f, doorAng, bodyColor)
+                drawFourWheels(v, yawDeg, spec.width * 0.48f, spec.length * 0.34f, 0.38f)
+                drawHeadlights(v, yawDeg, pitchDeg, rollDeg, 0.72f, yBase + 0.44f, -spec.length * 0.50f, atm)
+            }
+            VehicleType.HATCHBACK_SILVER -> {
+                // Silver Compact Hatchback with smooth sculpted body, sloped windshield & sunroof!
+                drawVehiclePart(v, yawDeg, pitchDeg, rollDeg, 0f, yBase + 0.38f, 0f, spec.width, 0.68f, spec.length, bodyColor, 0.80f, mesh = roundedBoxMesh)
+                drawVehiclePart(v, yawDeg, pitchDeg, rollDeg, 0f, yBase + 0.96f, 0.34f, spec.width * 0.88f, 0.58f, spec.length * 0.68f, 0xFF1F2F40.toInt(), 0.95f, mesh = wedgeCabinMesh)
+                drawVehiclePart(v, yawDeg, pitchDeg, rollDeg, 0f, yBase + 1.25f, 0.38f, spec.width * 0.72f, 0.06f, spec.length * 0.39f, bodyColor, 0.82f, mesh = roundedBoxMesh)
+                drawVehiclePart(v, yawDeg, pitchDeg, rollDeg, 0f, yBase + 1.28f, 0.24f, 0.92f, 0.03f, 0.72f, 0xFF111820.toInt(), 0.95f)
+                drawDoorSwing(v, yawDeg, pitchDeg, rollDeg, -spec.width * 0.50f, yBase + 0.50f, -0.12f, 0.08f, 0.60f, 0.98f, -doorAng, bodyColor)
+                drawDoorSwing(v, yawDeg, pitchDeg, rollDeg, spec.width * 0.50f, yBase + 0.50f, -0.12f, 0.08f, 0.60f, 0.98f, doorAng, bodyColor)
+                drawFourWheels(v, yawDeg, spec.width * 0.47f, spec.length * 0.33f, 0.35f)
+                drawHeadlights(v, yawDeg, pitchDeg, rollDeg, 0.66f, yBase + 0.42f, -spec.length * 0.50f, atm)
             }
             VehicleType.SEDAN -> {
-                // Sleek lower body
-                drawVehiclePart(v, yawDeg, pitchDeg, rollDeg, 0f, yBase + 0.38f, 0f, spec.width, 0.66f, spec.length, v.colorHex, 0.72f)
-                // Cabin greenhouse
-                drawVehiclePart(v, yawDeg, pitchDeg, rollDeg, 0f, yBase + 0.92f, 0.18f, spec.width * 0.84f, 0.56f, spec.length * 0.54f, v.colorHex, 0.72f)
-                // Tinted windows
-                drawVehiclePart(v, yawDeg, pitchDeg, rollDeg, 0f, yBase + 0.92f, 0.18f, spec.width * 0.86f, 0.42f, spec.length * 0.48f, 0xFF1F2F40.toInt(), 0.95f)
+                // Sleek White Sedan (or Egyptian Police Patrol Car!) with aerodynamic sloped glass greenhouse
+                drawVehiclePart(v, yawDeg, pitchDeg, rollDeg, 0f, yBase + 0.40f, 0f, spec.width, 0.70f, spec.length, bodyColor, 0.76f, mesh = roundedBoxMesh)
+                drawVehiclePart(v, yawDeg, pitchDeg, rollDeg, 0f, yBase + 0.96f, 0.18f, spec.width * 0.88f, 0.58f, spec.length * 0.56f, 0xFF1F2F40.toInt(), 0.95f, mesh = wedgeCabinMesh)
+                drawVehiclePart(v, yawDeg, pitchDeg, rollDeg, 0f, yBase + 1.25f, 0.22f, spec.width * 0.72f, 0.06f, spec.length * 0.33f, bodyColor, 0.78f, mesh = roundedBoxMesh)
+                drawDoorSwing(v, yawDeg, pitchDeg, rollDeg, -spec.width * 0.50f, yBase + 0.50f, -0.14f, 0.08f, 0.60f, 1.02f, -doorAng, bodyColor)
+                drawDoorSwing(v, yawDeg, pitchDeg, rollDeg, spec.width * 0.50f, yBase + 0.50f, -0.14f, 0.08f, 0.60f, 1.02f, doorAng, bodyColor)
                 if (v.isPoliceCar) {
-                    // Egyptian police navy stripe & flashing red/blue roof lightbar!
-                    drawVehiclePart(v, yawDeg, pitchDeg, rollDeg, 0f, yBase + 0.44f, 0f, spec.width + 0.04f, 0.22f, spec.length + 0.02f, 0xFF113569.toInt(), 0.5f)
-                    drawVehiclePart(v, yawDeg, pitchDeg, rollDeg, 0f, yBase + 1.24f, 0.12f, 1.05f, 0.11f, 0.28f, 0xFF1C2026.toInt(), 0.8f)
+                    drawVehiclePart(v, yawDeg, pitchDeg, rollDeg, 0f, yBase + 0.44f, 0f, spec.width + 0.03f, 0.22f, spec.length * 0.97f, 0xFF113569.toInt(), 0.5f, mesh = roundedBoxMesh)
+                    drawVehiclePart(v, yawDeg, pitchDeg, rollDeg, 0f, yBase + 1.32f, 0.16f, 1.05f, 0.11f, 0.28f, 0xFF1C2026.toInt(), 0.8f, mesh = roundedBoxMesh)
                     val flashRed = sin(animTime * 9f) > 0f
-                    drawVehiclePart(v, yawDeg, pitchDeg, rollDeg, -0.34f, yBase + 1.32f, 0.12f, 0.36f, 0.12f, 0.22f, if (flashRed) 0xFFFF2424.toInt() else 0xFF661111.toInt(), 0.9f, emissive = if (flashRed) 1.5f else 0.15f)
-                    drawVehiclePart(v, yawDeg, pitchDeg, rollDeg, 0.34f, yBase + 1.32f, 0.12f, 0.36f, 0.12f, 0.22f, if (!flashRed) 0xFF2176FF.toInt() else 0xFF0E2960.toInt(), 0.9f, emissive = if (!flashRed) 1.5f else 0.15f)
+                    drawVehiclePart(v, yawDeg, pitchDeg, rollDeg, -0.34f, yBase + 1.40f, 0.16f, 0.36f, 0.12f, 0.22f, if (flashRed) 0xFFFF2424.toInt() else 0xFF661111.toInt(), 0.9f, emissive = if (flashRed) 1.5f else 0.15f, mesh = roundedBoxMesh)
+                    drawVehiclePart(v, yawDeg, pitchDeg, rollDeg, 0.34f, yBase + 1.40f, 0.16f, 0.36f, 0.12f, 0.22f, if (!flashRed) 0xFF2176FF.toInt() else 0xFF0E2960.toInt(), 0.9f, emissive = if (!flashRed) 1.5f else 0.15f, mesh = roundedBoxMesh)
                 }
                 drawFourWheels(v, yawDeg, spec.width * 0.47f, spec.length * 0.32f, 0.36f)
-                drawHeadlights(v, yawDeg, pitchDeg, rollDeg, 0.68f, yBase + 0.42f, -spec.length * 0.51f, atm)
+                drawHeadlights(v, yawDeg, pitchDeg, rollDeg, 0.68f, yBase + 0.42f, -spec.length * 0.50f, atm)
             }
         }
+    }
+
+    private fun applyDamageTint(colorHex: Int, dmg: Float): Int {
+        if (dmg <= 0.05f) return colorHex
+        val f = (1f - dmg * 0.42f).coerceIn(0.45f, 1f)
+        return Color.argb(
+            Color.alpha(colorHex),
+            (Color.red(colorHex) * f).toInt(),
+            (Color.green(colorHex) * f).toInt(),
+            (Color.blue(colorHex) * f).toInt()
+        )
+    }
+
+    private fun drawDoorSwing(
+        v: VehicleEntity, yawDeg: Float, pitchDeg: Float, rollDeg: Float,
+        hingeX: Float, ly: Float, hingeZ: Float,
+        sx: Float, sy: Float, sz: Float, openDeg: Float, colorHex: Int
+    ) {
+        Matrix.setIdentityM(modelMatrix, 0)
+        Matrix.translateM(modelMatrix, 0, v.x, 0f, v.z)
+        Matrix.rotateM(modelMatrix, 0, yawDeg, 0f, 1f, 0f)
+        Matrix.rotateM(modelMatrix, 0, pitchDeg, 1f, 0f, 0f)
+        Matrix.rotateM(modelMatrix, 0, -rollDeg, 0f, 0f, 1f)
+        Matrix.translateM(modelMatrix, 0, hingeX, ly, hingeZ - sz * 0.45f)
+        if (abs(openDeg) > 0.5f) Matrix.rotateM(modelMatrix, 0, openDeg, 0f, 1f, 0f)
+        Matrix.translateM(modelMatrix, 0, 0f, 0f, sz * 0.45f)
+        Matrix.scaleM(modelMatrix, 0, sx, sy, sz)
+        commitDraw(boxMesh, 0, colorHex, 0.55f, 0f, 0f, 1f, 1f)
     }
 
     private fun drawHeadlights(v: VehicleEntity, yawDeg: Float, pitchDeg: Float, rollDeg: Float, ox: Float, oy: Float, oz: Float, atm: AtmosphereLighting) {
@@ -938,23 +1156,48 @@ class HekayatGLRenderer(
     }
 
     private fun drawFourWheels(v: VehicleEntity, yawDeg: Float, ox: Float, oz: Float, radius: Float) {
-        drawWheel(v, yawDeg, -ox, radius, -oz, radius, 0.24f)
-        drawWheel(v, yawDeg, ox, radius, -oz, radius, 0.24f)
-        drawWheel(v, yawDeg, -ox, radius, oz, radius, 0.24f)
-        drawWheel(v, yawDeg, ox, radius, oz, radius, 0.24f)
+        drawWheel(v, yawDeg, -ox, radius, -oz, radius, 0.24f, isFront = true)
+        drawWheel(v, yawDeg, ox, radius, -oz, radius, 0.24f, isFront = true)
+        drawWheel(v, yawDeg, -ox, radius, oz, radius, 0.24f, isFront = false)
+        drawWheel(v, yawDeg, ox, radius, oz, radius, 0.24f, isFront = false)
     }
 
-    private fun drawWheel(v: VehicleEntity, yawDeg: Float, ox: Float, oy: Float, oz: Float, r: Float, width: Float) {
+    private fun drawWheel(
+        v: VehicleEntity, yawDeg: Float,
+        ox: Float, oy: Float, oz: Float,
+        r: Float, width: Float,
+        isFront: Boolean = false
+    ) {
         val rad = Math.toRadians(yawDeg.toDouble())
         val wx = v.x + ox * cos(rad).toFloat() + oz * sin(rad).toFloat()
         val wz = v.z - ox * sin(rad).toFloat() + oz * cos(rad).toFloat()
-        drawSolidDeg(cylinderMesh, wx, oy, wz, r * 2f, width, r * 2f, 0f, yawDeg, 90f, 0xFF1A1D21.toInt())
+        val steerDeg = if (isFront) -Math.toDegrees(v.steerAngle.toDouble()).toFloat() else 0f
+        val spinDeg = Math.toDegrees(v.wheelRotation.toDouble()).toFloat()
+
+        // Tire
+        Matrix.setIdentityM(modelMatrix, 0)
+        Matrix.translateM(modelMatrix, 0, wx, oy, wz)
+        Matrix.rotateM(modelMatrix, 0, yawDeg + steerDeg, 0f, 1f, 0f)
+        Matrix.rotateM(modelMatrix, 0, spinDeg, 1f, 0f, 0f)
+        Matrix.rotateM(modelMatrix, 0, 90f, 0f, 0f, 1f)
+        Matrix.scaleM(modelMatrix, 0, r * 2f, width, r * 2f)
+        commitDraw(cylinderMesh, 0, 0xFF1A1D21.toInt(), 0.1f, 0f, 0f, 1f, 1f)
+
+        // Alloy rim spoke detail so rotation & front wheel turn are clearly visible!
+        Matrix.setIdentityM(modelMatrix, 0)
+        Matrix.translateM(modelMatrix, 0, wx, oy, wz)
+        Matrix.rotateM(modelMatrix, 0, yawDeg + steerDeg, 0f, 1f, 0f)
+        Matrix.rotateM(modelMatrix, 0, spinDeg, 1f, 0f, 0f)
+        Matrix.rotateM(modelMatrix, 0, 90f, 0f, 0f, 1f)
+        Matrix.scaleM(modelMatrix, 0, r * 1.15f, width + 0.03f, r * 1.15f)
+        commitDraw(cylinderMesh, 0, 0xFFC5CBD3.toInt(), 0.85f, 0f, 0f, 1f, 1f)
     }
 
     private fun drawVehiclePart(
         v: VehicleEntity, yawDeg: Float, pitchDeg: Float, rollDeg: Float,
         lx: Float, ly: Float, lz: Float, sx: Float, sy: Float, sz: Float,
-        colorHex: Int, spec: Float, emissive: Float = 0f
+        colorHex: Int, spec: Float, emissive: Float = 0f,
+        mesh: GpuMesh = boxMesh
     ) {
         Matrix.setIdentityM(modelMatrix, 0)
         Matrix.translateM(modelMatrix, 0, v.x, 0f, v.z)
@@ -963,7 +1206,7 @@ class HekayatGLRenderer(
         Matrix.rotateM(modelMatrix, 0, -rollDeg, 0f, 0f, 1f)
         Matrix.translateM(modelMatrix, 0, lx, ly, lz)
         Matrix.scaleM(modelMatrix, 0, sx, sy, sz)
-        commitDraw(boxMesh, 0, colorHex, spec, emissive, 0f, 1f, 1f)
+        commitDraw(mesh, 0, colorHex, spec, emissive, 0f, 1f, 1f)
     }
 
     private fun drawNpcs(st: GameUiState, maxDist: Float, maxCount: Int, showShadows: Boolean) {
@@ -972,21 +1215,39 @@ class HekayatGLRenderer(
             if (drawn >= maxCount) break
             val dist = hypot(npc.x - camX, npc.z - camZ)
             if (dist > maxDist) continue
+            val isTalking = npc.activity == com.example.data.model.NpcActivity.TALKING
+            val isMoving = npc.activity == com.example.data.model.NpcActivity.WALKING ||
+                npc.activity == com.example.data.model.NpcActivity.AT_CORNICHE ||
+                npc.activity == com.example.data.model.NpcActivity.SHOPPING ||
+                npc.crossesStreet
             drawHumanoid(
                 npc.x, 0f, npc.z, npc.yaw, npc.walkCycle,
                 npc.outfitStyle, npc.topColorHex, npc.pantsColorHex, npc.skinToneHex,
                 hasHeadCover = npc.hasHeadCover, isSitting = npc.isSitting,
                 showShadow = showShadows, isPoliceOfficer = npc.isPoliceOfficer,
-                showFineDetail = dist < 26f
+                showFineDetail = dist < 32f,
+                capCol = if (npc.isFemale) npc.hijabColorHex else npc.hairColorHex,
+                shoeCol = npc.shoeColorHex,
+                hairCol = npc.hairColorHex,
+                hijabCol = npc.hijabColorHex,
+                isFemale = npc.isFemale,
+                heightScale = npc.heightScale,
+                buildScale = npc.buildScale,
+                hasBeard = npc.hasBeard,
+                hasMustache = npc.hasMustache,
+                hairStyleIndex = npc.hairStyleIndex,
+                isTalking = isTalking,
+                isMoving = isMoving && !npc.isSitting,
+                animSeed = (npc.id.hashCode() and 0xFF) * 0.1f
             )
             // Floating alert orb above pursuing police officer OR gold speech orb when near NPC
             if (st.pursuingOfficerId == npc.id && st.wantedStatus == com.example.data.model.WantedStatus.BEING_PURSUED) {
                 val bob = sin(animTime * 8f) * 0.1f
                 val col = if (sin(animTime * 10f) > 0f) 0xFFFF2424.toInt() else 0xFF2176FF.toInt()
-                drawSolid(sphereMesh, npc.x, 2.35f + bob, npc.z, 0.28f, 0.28f, 0.28f, 0f, col, emissive = 1.25f)
+                drawSolid(sphereMesh, npc.x, 2.38f * npc.heightScale + bob, npc.z, 0.28f, 0.28f, 0.28f, 0f, col, emissive = 1.25f)
             } else if (st.nearbyNpcId == npc.id) {
                 val bob = sin(animTime * 4f) * 0.1f
-                drawSolid(sphereMesh, npc.x, 2.25f + bob, npc.z, 0.28f, 0.28f, 0.28f, 0f, 0xFFF4B942.toInt(), emissive = 0.9f)
+                drawSolid(sphereMesh, npc.x, 2.28f * npc.heightScale + bob, npc.z, 0.26f, 0.26f, 0.26f, 0f, 0xFFF4B942.toInt(), emissive = 0.9f)
             }
             drawn++
         }
@@ -994,102 +1255,404 @@ class HekayatGLRenderer(
 
     private fun drawPlayerCharacter(st: GameUiState) {
         val p = st.player
+        val app = p.appearance
         drawHumanoid(
             p.x, p.y, p.z, p.yaw, p.walkCycle,
-            p.appearance.outfitStyle, p.appearance.topColorHex, p.appearance.pantsColorHex, p.appearance.skinToneHex,
-            hasHeadCover = p.appearance.hasCap, isSitting = false,
+            app.outfitStyle, app.topColorHex, app.pantsColorHex, app.skinToneHex,
+            hasHeadCover = app.hasCap, isSitting = p.isSitting,
             showShadow = st.settings.graphicsQuality.showShadows,
-            isPoliceOfficer = false, showFineDetail = true
+            isPoliceOfficer = false, showFineDetail = true,
+            capCol = app.capColorHex,
+            shoeCol = app.shoeColorHex,
+            hairCol = app.hairColorHex,
+            accessory = app.accessory,
+            hairStyleIndex = app.hairStyleIndex,
+            heightScale = 1.04f,
+            buildScale = 0.96f,
+            isTalking = p.talkAnimTimer > 0f,
+            isOpeningDoor = p.doorAnimTimer > 0f,
+            isAirborne = !p.isGrounded && p.y > 0.08f,
+            isMoving = p.speed > 0.15f && !p.isSitting,
+            isRunning = p.isSprinting && p.speed > 4.6f
         )
     }
 
+    /**
+     * Smooth, tall, slender, articulated 3D human character renderer.
+     * Uses sculpted torso, jaw-tapered oval head, rounded tapered capsule limbs,
+     * articulated hip/knee/ankle & shoulder/elbow/wrist joints, palms + fingers,
+     * natural counter-rotation, breathing, look-around, sitting, talking, and stride-matched locomotion.
+     */
     private fun drawHumanoid(
         x: Float, y: Float, z: Float, yaw: Float, walkCycle: Float,
         style: OutfitStyle, topCol: Int, pantsCol: Int, skinCol: Int,
         hasHeadCover: Boolean, isSitting: Boolean, showShadow: Boolean,
-        isPoliceOfficer: Boolean = false, showFineDetail: Boolean = true
+        isPoliceOfficer: Boolean = false, showFineDetail: Boolean = true,
+        capCol: Int = 0xFFC62828.toInt(),
+        shoeCol: Int = 0xFFECEFF1.toInt(),
+        hairCol: Int = 0xFF1D1814.toInt(),
+        hijabCol: Int = 0xFF455A64.toInt(),
+        accessory: String = "none",
+        isFemale: Boolean = false,
+        heightScale: Float = 1.0f,
+        buildScale: Float = 1.0f,
+        hasBeard: Boolean = false,
+        hasMustache: Boolean = false,
+        hairStyleIndex: Int = 0,
+        isTalking: Boolean = false,
+        isOpeningDoor: Boolean = false,
+        isAirborne: Boolean = false,
+        isMoving: Boolean = false,
+        isRunning: Boolean = false,
+        animSeed: Float = 0f
     ) {
         val yawDeg = Math.toDegrees(yaw.toDouble()).toFloat()
-        val swing = if (isSitting) 0f else sin(walkCycle) * 26f
-        val sitOffset = if (isSitting) -0.28f else 0f
+        val hs = heightScale.coerceIn(0.88f, 1.12f)
+        val bs = buildScale.coerceIn(0.86f, 1.12f) * (if (isFemale) 0.90f else 1.0f)
 
-        if (showShadow) {
-            drawSolid(cylinderMesh, x, y + 0.04f, z, 0.65f, 0.02f, 0.65f, 0f, 0x4D000000)
+        // Natural breathing & idle look-around when standing still
+        val breath = sin(animTime * 2.1f + animSeed) * 0.012f
+        val headLookYaw = if (!isMoving && !isTalking && !isAirborne) sin(animTime * 0.85f + animSeed) * 14f else 0f
+
+        // Walk/run amplitude & pelvis bob
+        val amp = when {
+            isSitting || isAirborne -> 0f
+            isRunning -> 40f
+            isMoving -> 26f
+            else -> 0f
+        }
+        val stridePhase = walkCycle
+        val pelvisBob = if (isMoving && !isSitting && !isAirborne) abs(sin(stridePhase)) * (if (isRunning) 0.065f else 0.036f) else 0f
+        val sitOffset = if (isSitting) -0.34f else 0f
+        val hipY = (0.94f + sitOffset + pelvisBob) * hs
+
+        // Subtle torso lean & counter-twist against hip stride
+        val torsoLeanX = if (isRunning) -9f else if (isMoving) -3f else 0f
+        val torsoTwistY = if (isMoving) sin(stridePhase) * (if (isRunning) 9f else 5.5f) else 0f
+
+        if (showShadow && !isAirborne) {
+            drawSolid(cylinderMesh, x, y + 0.03f, z, 0.56f * bs, 0.015f, 0.56f * bs, 0f, 0x48000000)
         }
 
-        // Torso & neck
-        drawCharPart(x, y + sitOffset, z, yawDeg, 0f, 1.12f, 0f, 0.46f, 0.58f, 0.26f, 0f, topCol)
-        drawCharPart(x, y + sitOffset, z, yawDeg, 0f, 1.44f, 0f, 0.14f, 0.12f, 0.14f, 0f, skinCol)
-        // Sculpted Head
-        drawCharPart(x, y + sitOffset, z, yawDeg, 0f, 1.62f, 0f, 0.27f, 0.30f, 0.27f, 0f, skinCol, sphere = true)
+        // Base root transform positioned at character feet (x, y, z) facing yaw
+        val baseM = FloatArray(16)
+        Matrix.setIdentityM(baseM, 0)
+        Matrix.translateM(baseM, 0, x, y, z)
+        Matrix.rotateM(baseM, 0, yawDeg, 0f, 1f, 0f)
 
+        fun drawAt(m: FloatArray, mesh: GpuMesh, sx: Float, sy: Float, sz: Float, col: Int, spec: Float = 0.14f) {
+            System.arraycopy(m, 0, modelMatrix, 0, 16)
+            Matrix.scaleM(modelMatrix, 0, sx, sy, sz)
+            commitDraw(mesh, 0, col, spec, 0f, 0f, 1f, 1f)
+        }
+
+        // Pelvis / Hips frame
+        val pelvisM = FloatArray(16)
+        Matrix.translateM(pelvisM, 0, baseM, 0, 0f, hipY, 0f)
+        if (!isFemale && style != OutfitStyle.GALABEYA && style != OutfitStyle.ABAYA) {
+            val waistM = FloatArray(16)
+            Matrix.translateM(waistM, 0, pelvisM, 0, 0f, 0.01f * hs, 0f)
+            drawAt(waistM, sphereMesh, 0.34f * bs, 0.18f * hs, 0.24f * bs, pantsCol)
+        }
+
+        // Torso frame (smooth anatomical male or female mesh!)
+        val torsoM = FloatArray(16)
+        Matrix.translateM(torsoM, 0, pelvisM, 0, 0f, 0.29f * hs + breath, 0f)
+        if (torsoLeanX != 0f) Matrix.rotateM(torsoM, 0, torsoLeanX, 1f, 0f, 0f)
+        if (torsoTwistY != 0f) Matrix.rotateM(torsoM, 0, torsoTwistY, 0f, 1f, 0f)
+
+        val torsoMesh = if (isFemale) torsoFemaleMesh else torsoMaleMesh
+        drawAt(torsoM, torsoMesh, 0.48f * bs, 0.62f * hs, 0.35f * bs, topCol, spec = 0.16f)
+
+        // Detailed layered Egyptian outfits on the sculpted torso (NO floating boxes!)
+        when (style) {
+            OutfitStyle.MECHANIC -> {
+                // Hero denim bib overalls: front/back panel, tapered straps, steel buckles, brown leather belt!
+                val bibF = FloatArray(16); Matrix.translateM(bibF, 0, torsoM, 0, 0f, -0.02f * hs, -0.095f * bs)
+                drawAt(bibF, roundedBoxMesh, 0.27f * bs, 0.38f * hs, 0.08f * bs, pantsCol)
+                val bibB = FloatArray(16); Matrix.translateM(bibB, 0, torsoM, 0, 0f, -0.04f * hs, 0.095f * bs)
+                drawAt(bibB, roundedBoxMesh, 0.28f * bs, 0.32f * hs, 0.07f * bs, pantsCol)
+                for (side in listOf(-1f, 1f)) {
+                    val sx = side * 0.10f * bs
+                    val sf = FloatArray(16); Matrix.translateM(sf, 0, torsoM, 0, sx, 0.16f * hs, -0.10f * bs)
+                    drawAt(sf, capsuleMesh, 0.055f * bs, 0.30f * hs, 0.04f * bs, pantsCol)
+                    val sb = FloatArray(16); Matrix.translateM(sb, 0, torsoM, 0, sx, 0.16f * hs, 0.098f * bs)
+                    drawAt(sb, capsuleMesh, 0.055f * bs, 0.30f * hs, 0.04f * bs, pantsCol)
+                    val bk = FloatArray(16); Matrix.translateM(bk, 0, torsoM, 0, sx, 0.18f * hs, -0.125f * bs)
+                    drawAt(bk, roundedBoxMesh, 0.055f * bs, 0.04f * hs, 0.025f * bs, 0xFFCFD8DC.toInt(), spec = 0.85f)
+                }
+                val beltM = FloatArray(16); Matrix.translateM(beltM, 0, torsoM, 0, 0f, -0.24f * hs, 0f)
+                drawAt(beltM, cylinderMesh, 0.37f * bs, 0.055f * hs, 0.26f * bs, 0xFF5D3A24.toInt(), spec = 0.35f)
+                val bBuckle = FloatArray(16); Matrix.translateM(bBuckle, 0, torsoM, 0, 0f, -0.24f * hs, -0.13f * bs)
+                drawAt(bBuckle, roundedBoxMesh, 0.075f * bs, 0.06f * hs, 0.025f * bs, 0xFFCFD8DC.toInt(), spec = 0.9f)
+            }
+            OutfitStyle.WORK_VEST -> {
+                // High-vis Egyptian driver / worker reflective stripes
+                for (ry in listOf(-0.08f, 0.06f)) {
+                    val rm = FloatArray(16); Matrix.translateM(rm, 0, torsoM, 0, 0f, ry * hs, 0f)
+                    drawAt(rm, cylinderMesh, 0.39f * bs, 0.045f * hs, 0.27f * bs, 0xFFDCE775.toInt(), spec = 0.6f)
+                }
+            }
+            OutfitStyle.CLASSIC_SUIT -> {
+                // Shirt V-front + dark tie + brass buttons
+                val vShirt = FloatArray(16); Matrix.translateM(vShirt, 0, torsoM, 0, 0f, 0.12f * hs, -0.105f * bs)
+                drawAt(vShirt, capsuleMesh, 0.14f * bs, 0.30f * hs, 0.05f * bs, 0xFFF2F4F7.toInt())
+                val tie = FloatArray(16); Matrix.translateM(tie, 0, torsoM, 0, 0f, 0.06f * hs, -0.125f * bs)
+                drawAt(tie, capsuleMesh, 0.045f * bs, 0.26f * hs, 0.03f * bs, if (isPoliceOfficer) 0xFF0E1A2E.toInt() else 0xFF8C1D28.toInt())
+                if (isPoliceOfficer) {
+                    val badge = FloatArray(16); Matrix.translateM(badge, 0, torsoM, 0, -0.10f * bs, 0.10f * hs, -0.132f * bs)
+                    drawAt(badge, sphereMesh, 0.06f * bs, 0.06f * bs, 0.025f * bs, 0xFFF4B942.toInt(), spec = 0.95f)
+                    for (side in listOf(-1f, 1f)) {
+                        val ep = FloatArray(16); Matrix.translateM(ep, 0, torsoM, 0, side * 0.17f * bs, 0.24f * hs, 0f)
+                        drawAt(ep, roundedBoxMesh, 0.12f * bs, 0.035f * hs, 0.12f * bs, 0xFF142238.toInt())
+                    }
+                }
+            }
+            OutfitStyle.BUTTON_SHIRT -> {
+                val placket = FloatArray(16); Matrix.translateM(placket, 0, torsoM, 0, 0f, 0.02f * hs, -0.12f * bs)
+                drawAt(placket, capsuleMesh, 0.04f * bs, 0.44f * hs, 0.025f * bs, 0xFFECEFF1.toInt())
+            }
+            OutfitStyle.SPORT -> {
+                for (side in listOf(-1f, 1f)) {
+                    val stripe = FloatArray(16); Matrix.translateM(stripe, 0, torsoM, 0, side * 0.19f * bs, 0.02f * hs, 0f)
+                    drawAt(stripe, capsuleMesh, 0.04f * bs, 0.50f * hs, 0.14f * bs, 0xFFF4F6F8.toInt())
+                }
+            }
+            else -> Unit
+        }
+
+        // Smooth Neck
+        val neckM = FloatArray(16)
+        Matrix.translateM(neckM, 0, torsoM, 0, 0f, 0.34f * hs, 0f)
+        drawAt(neckM, capsuleMesh, 0.115f * bs, 0.16f * hs, 0.115f * bs, skinCol)
+
+        // Sculpted Oval Human Head w/ natural look-around rotation
+        val headM = FloatArray(16)
+        Matrix.translateM(headM, 0, neckM, 0, 0f, 0.18f * hs, -0.01f * bs)
+        if (headLookYaw != 0f) Matrix.rotateM(headM, 0, headLookYaw, 0f, 1f, 0f)
+        if (isTalking) Matrix.rotateM(headM, 0, sin(animTime * 4.5f + animSeed) * 6f, 1f, 0f, 0f)
+        drawAt(headM, headMesh, 0.255f * hs, 0.275f * hs, 0.265f * hs, skinCol, spec = 0.12f)
+
+        // Facial features (clear expressive eyes, brows, nose bridge, lips, ears, beard/mustache)
         if (showFineDetail) {
-            // Subtle facial cues (eyes & nose hint matching semi-realistic Egyptian style)
-            drawCharPart(x, y + sitOffset, z, yawDeg, -0.06f, 1.64f, -0.13f, 0.036f, 0.026f, 0.02f, 0f, 0xFF1A1612.toInt())
-            drawCharPart(x, y + sitOffset, z, yawDeg, 0.06f, 1.64f, -0.13f, 0.036f, 0.026f, 0.02f, 0f, 0xFF1A1612.toInt())
-            drawCharPart(x, y + sitOffset, z, yawDeg, 0f, 1.59f, -0.14f, 0.03f, 0.055f, 0.035f, 0f, skinCol)
-        }
-
-        // Headgear: Egyptian Police peaked cap, red cap brim for mechanic, taqiyah/hijab, or hair
-        if (isPoliceOfficer) {
-            drawCharPart(x, y + sitOffset, z, yawDeg, 0f, 1.75f, 0f, 0.32f, 0.13f, 0.33f, 0f, 0xFF142238.toInt(), sphere = true)
-            drawCharPart(x, y + sitOffset, z, yawDeg, 0f, 1.71f, -0.15f, 0.24f, 0.035f, 0.14f, 0f, 0xFF0E131A.toInt())
-            drawCharPart(x, y + sitOffset, z, yawDeg, 0f, 1.75f, -0.16f, 0.055f, 0.055f, 0.03f, 0f, 0xFFF4B942.toInt())
-            // Uniform badge & shoulder epaulets
-            drawCharPart(x, y + sitOffset, z, yawDeg, -0.13f, 1.24f, -0.14f, 0.07f, 0.07f, 0.02f, 0f, 0xFFF4B942.toInt())
-            drawCharPart(x, y + sitOffset, z, yawDeg, -0.20f, 1.38f, 0f, 0.12f, 0.045f, 0.18f, 0f, 0xFF142238.toInt())
-            drawCharPart(x, y + sitOffset, z, yawDeg, 0.20f, 1.38f, 0f, 0.12f, 0.045f, 0.18f, 0f, 0xFF142238.toInt())
-        } else if (style == OutfitStyle.MECHANIC && hasHeadCover) {
-            // Iconic red cap with brim (from reference screenshot!)
-            drawCharPart(x, y + sitOffset, z, yawDeg, 0f, 1.74f, 0f, 0.30f, 0.15f, 0.30f, 0f, 0xFFC62828.toInt(), sphere = true)
-            drawCharPart(x, y + sitOffset, z, yawDeg, 0f, 1.70f, -0.15f, 0.24f, 0.035f, 0.15f, 0f, 0xFF9E1C1C.toInt())
-        } else {
-            val headCol = if (hasHeadCover) 0xFFEDE8DC.toInt() else 0xFF1D1814.toInt()
-            drawCharPart(x, y + sitOffset, z, yawDeg, 0f, 1.72f, 0f, 0.30f, 0.16f, 0.30f, 0f, headCol, sphere = true)
-        }
-
-        // Denim overalls straps & belt for mechanic style
-        if (style == OutfitStyle.MECHANIC && showFineDetail) {
-            drawCharPart(x, y + sitOffset, z, yawDeg, -0.11f, 1.15f, -0.138f, 0.06f, 0.42f, 0.025f, 0f, 0xFF203A60.toInt())
-            drawCharPart(x, y + sitOffset, z, yawDeg, 0.11f, 1.15f, -0.138f, 0.06f, 0.42f, 0.025f, 0f, 0xFF203A60.toInt())
-            drawCharPart(x, y + sitOffset, z, yawDeg, 0f, 0.88f, 0f, 0.47f, 0.07f, 0.28f, 0f, 0xFF5D3A24.toInt())
-        }
-
-        // Arms & hands
-        drawCharPart(x, y + sitOffset, z, yawDeg, -0.32f, 1.10f, 0f, 0.14f, 0.46f, 0.14f, swing, topCol)
-        drawCharPart(x, y + sitOffset, z, yawDeg, 0.32f, 1.10f, 0f, 0.14f, 0.46f, 0.14f, -swing, topCol)
-        if (showFineDetail) {
-            drawCharPart(x, y + sitOffset, z, yawDeg, -0.32f, 0.84f, 0f, 0.11f, 0.11f, 0.11f, swing, skinCol, sphere = true)
-            drawCharPart(x, y + sitOffset, z, yawDeg, 0.32f, 0.84f, 0f, 0.11f, 0.11f, 0.11f, -swing, skinCol, sphere = true)
-        }
-
-        // Legs or full traditional Egyptian Galabeya
-        if (style == OutfitStyle.GALABEYA) {
-            drawCharPart(x, y + sitOffset, z, yawDeg, 0f, 0.54f, 0f, 0.48f, 0.72f, 0.32f, 0f, topCol)
-        } else {
-            val legAngle = if (isSitting) 75f else -swing
-            drawCharPart(x, y + sitOffset, z, yawDeg, -0.13f, 0.46f, if (isSitting) -0.15f else 0f, 0.17f, 0.78f, 0.18f, legAngle, pantsCol)
-            drawCharPart(x, y + sitOffset, z, yawDeg, 0.13f, 0.46f, if (isSitting) -0.15f else 0f, 0.17f, 0.78f, 0.18f, if (isSitting) 75f else swing, pantsCol)
-            if (showFineDetail) {
-                drawCharPart(x, y + sitOffset, z, yawDeg, -0.13f, 0.08f, -0.04f, 0.18f, 0.11f, 0.28f, 0f, 0xFF1D1D22.toInt())
-                drawCharPart(x, y + sitOffset, z, yawDeg, 0.13f, 0.08f, -0.04f, 0.18f, 0.11f, 0.28f, 0f, 0xFF1D1D22.toInt())
+            for (side in listOf(-1f, 1f)) {
+                val eyeW = FloatArray(16); Matrix.translateM(eyeW, 0, headM, 0, side * 0.046f * hs, 0.024f * hs, -0.116f * hs)
+                drawAt(eyeW, sphereMesh, 0.036f * hs, 0.024f * hs, 0.018f * hs, 0xFFF5F5F5.toInt(), spec = 0.5f)
+                val iris = FloatArray(16); Matrix.translateM(iris, 0, headM, 0, side * 0.046f * hs, 0.024f * hs, -0.124f * hs)
+                drawAt(iris, sphereMesh, 0.018f * hs, 0.018f * hs, 0.012f * hs, 0xFF2B2118.toInt(), spec = 0.8f)
+                val brow = FloatArray(16); Matrix.translateM(brow, 0, headM, 0, side * 0.048f * hs, 0.056f * hs, -0.118f * hs)
+                drawAt(brow, capsuleMesh, 0.048f * hs, 0.014f * hs, 0.016f * hs, hairCol)
+                val ear = FloatArray(16); Matrix.translateM(ear, 0, headM, 0, side * 0.106f * hs, 0.01f * hs, 0.01f * hs)
+                drawAt(ear, sphereMesh, 0.026f * hs, 0.058f * hs, 0.034f * hs, skinCol)
+            }
+            val nose = FloatArray(16); Matrix.translateM(nose, 0, headM, 0, 0f, -0.012f * hs, -0.132f * hs)
+            drawAt(nose, capsuleMesh, 0.028f * hs, 0.058f * hs, 0.036f * hs, skinCol)
+            val lips = FloatArray(16); Matrix.translateM(lips, 0, headM, 0, 0f, -0.068f * hs, -0.112f * hs)
+            drawAt(lips, capsuleMesh, 0.058f * hs, 0.019f * hs, 0.022f * hs, if (isFemale) 0xFFA8545A.toInt() else 0xFF9C5D4A.toInt())
+            if (hasMustache && !isFemale) {
+                val mus = FloatArray(16); Matrix.translateM(mus, 0, headM, 0, 0f, -0.050f * hs, -0.120f * hs)
+                drawAt(mus, capsuleMesh, 0.088f * hs, 0.022f * hs, 0.022f * hs, hairCol)
+            }
+            if (hasBeard && !isFemale) {
+                val brd = FloatArray(16); Matrix.translateM(brd, 0, headM, 0, 0f, -0.095f * hs, -0.045f * hs)
+                drawAt(brd, sphereMesh, 0.19f * hs, 0.105f * hs, 0.18f * hs, hairCol)
+            }
+            if (accessory == "glasses") {
+                val gls = FloatArray(16); Matrix.translateM(gls, 0, headM, 0, 0f, 0.024f * hs, -0.132f * hs)
+                drawAt(gls, roundedBoxMesh, 0.19f * hs, 0.042f * hs, 0.024f * hs, 0xFF14181F.toInt(), spec = 0.9f)
             }
         }
-    }
 
-    private fun drawCharPart(
-        x: Float, y: Float, z: Float, yawDeg: Float,
-        lx: Float, ly: Float, lz: Float,
-        sx: Float, sy: Float, sz: Float,
-        rotX: Float, colorHex: Int, sphere: Boolean = false
-    ) {
-        Matrix.setIdentityM(modelMatrix, 0)
-        Matrix.translateM(modelMatrix, 0, x, y, z)
-        Matrix.rotateM(modelMatrix, 0, yawDeg, 0f, 1f, 0f)
-        Matrix.translateM(modelMatrix, 0, lx, ly, lz)
-        if (rotX != 0f) Matrix.rotateM(modelMatrix, 0, rotX, 1f, 0f, 0f)
-        Matrix.scaleM(modelMatrix, 0, sx, sy, sz)
-        commitDraw(if (sphere) sphereMesh else boxMesh, 0, colorHex, 0.12f, 0f, 0f, 1f, 1f)
+        // Hair, Hijab, Cap, Taqiyah, or Police Cap
+        when {
+            isPoliceOfficer -> {
+                val pCrown = FloatArray(16); Matrix.translateM(pCrown, 0, headM, 0, 0f, 0.115f * hs, 0f)
+                drawAt(pCrown, sphereMesh, 0.28f * hs, 0.12f * hs, 0.29f * hs, 0xFF142238.toInt())
+                val pVisor = FloatArray(16); Matrix.translateM(pVisor, 0, headM, 0, 0f, 0.075f * hs, -0.14f * hs)
+                drawAt(pVisor, roundedBoxMesh, 0.20f * hs, 0.032f * hs, 0.14f * hs, 0xFF0E131A.toInt())
+                val pEmb = FloatArray(16); Matrix.translateM(pEmb, 0, headM, 0, 0f, 0.115f * hs, -0.14f * hs)
+                drawAt(pEmb, sphereMesh, 0.052f * hs, 0.052f * hs, 0.025f * hs, 0xFFF4B942.toInt(), spec = 0.95f)
+            }
+            isFemale && hasHeadCover -> {
+                // Smooth modest Egyptian Hijab wrapping head, sides & gracefully draping over neck/shoulders!
+                val hWrap = FloatArray(16); Matrix.translateM(hWrap, 0, headM, 0, 0f, 0.03f * hs, 0.025f * hs)
+                drawAt(hWrap, headMesh, 0.30f * hs, 0.31f * hs, 0.305f * hs, hijabCol, spec = 0.08f)
+                val hDrape = FloatArray(16); Matrix.translateM(hDrape, 0, neckM, 0, 0f, 0.02f * hs, 0.02f * hs)
+                drawAt(hDrape, dressMesh, 0.42f * bs, 0.28f * hs, 0.36f * bs, hijabCol, spec = 0.08f)
+            }
+            hasHeadCover && style != OutfitStyle.GALABEYA -> {
+                // Reference Red Baseball Cap with natural dark hair peeking underneath!
+                val hairBack = FloatArray(16); Matrix.translateM(hairBack, 0, headM, 0, 0f, 0.02f * hs, 0.055f * hs)
+                drawAt(hairBack, sphereMesh, 0.235f * hs, 0.17f * hs, 0.21f * hs, hairCol)
+                val capCrown = FloatArray(16); Matrix.translateM(capCrown, 0, headM, 0, 0f, 0.10f * hs, 0.0f)
+                drawAt(capCrown, sphereMesh, 0.255f * hs, 0.14f * hs, 0.265f * hs, capCol, spec = 0.18f)
+                val capBrim = FloatArray(16); Matrix.translateM(capBrim, 0, headM, 0, 0f, 0.068f * hs, -0.155f * hs)
+                drawAt(capBrim, roundedBoxMesh, 0.205f * hs, 0.028f * hs, 0.17f * hs, capCol, spec = 0.18f)
+            }
+            hasHeadCover && style == OutfitStyle.GALABEYA -> {
+                // Traditional white crocheted Egyptian taqiyah cap
+                val taq = FloatArray(16); Matrix.translateM(taq, 0, headM, 0, 0f, 0.095f * hs, 0.01f * hs)
+                drawAt(taq, sphereMesh, 0.245f * hs, 0.14f * hs, 0.245f * hs, 0xFFEDE8DC.toInt())
+            }
+            isFemale -> {
+                // Natural flowing women's hairstyle
+                val hTop = FloatArray(16); Matrix.translateM(hTop, 0, headM, 0, 0f, 0.055f * hs, 0.02f * hs)
+                drawAt(hTop, sphereMesh, 0.255f * hs, 0.21f * hs, 0.265f * hs, hairCol)
+                val hBack = FloatArray(16); Matrix.translateM(hBack, 0, headM, 0, 0f, -0.06f * hs, 0.09f * hs)
+                drawAt(hBack, capsuleMesh, 0.23f * hs, 0.30f * hs, 0.16f * hs, hairCol)
+            }
+            else -> {
+                // Varied men's hair (neat short / voluminous / parted)
+                val hMul = if (hairStyleIndex % 2 == 1) 1.08f else 1.0f
+                val hairTop = FloatArray(16); Matrix.translateM(hairTop, 0, headM, 0, 0f, 0.075f * hs, 0.015f * hs)
+                drawAt(hairTop, sphereMesh, 0.245f * hs * hMul, 0.16f * hs * hMul, 0.255f * hs, hairCol)
+            }
+        }
+
+        // Articulated 2-segment ARMS: Shoulder -> Upper Arm -> Elbow -> Forearm -> Wrist -> Palm + Fingers!
+        val isShortSleeve = style == OutfitStyle.MECHANIC || style == OutfitStyle.SPORT || style == OutfitStyle.BUTTON_SHIRT
+        val leftUpperRot = when {
+            isTalking -> -24f + cos(animTime * 6.5f + animSeed) * 16f
+            isAirborne -> -22f
+            isSitting -> -18f
+            else -> sin(stridePhase) * amp
+        }
+        val rightUpperRot = when {
+            isOpeningDoor -> -68f
+            isTalking -> -34f + sin(animTime * 7.2f + animSeed) * 20f
+            isAirborne -> -22f
+            isSitting -> -18f
+            else -> -sin(stridePhase) * amp
+        }
+        val leftElbowBend = when {
+            isTalking -> -46f + sin(animTime * 5f + animSeed) * 12f
+            isSitting -> -54f
+            isRunning -> -65f
+            isMoving -> -14f - kotlin.math.max(0f, -sin(stridePhase)) * 18f
+            else -> -8f
+        }
+        val rightElbowBend = when {
+            isOpeningDoor -> -22f
+            isTalking -> -52f + cos(animTime * 5.8f + animSeed) * 14f
+            isSitting -> -54f
+            isRunning -> -65f
+            isMoving -> -14f - kotlin.math.max(0f, sin(stridePhase)) * 18f
+            else -> -8f
+        }
+
+        for (armIdx in 0..1) {
+            val side = if (armIdx == 0) -1f else 1f
+            val shX = side * (if (isFemale) 0.21f else 0.24f) * bs
+            val upperRot = if (armIdx == 0) leftUpperRot else rightUpperRot
+            val elbowBend = if (armIdx == 0) leftElbowBend else rightElbowBend
+
+            val shM = FloatArray(16)
+            Matrix.translateM(shM, 0, torsoM, 0, shX, 0.20f * hs, 0f)
+            // Deltoid rounded shoulder cap
+            drawAt(shM, sphereMesh, 0.135f * bs, 0.135f * hs, 0.135f * bs, topCol)
+            Matrix.rotateM(shM, 0, upperRot, 1f, 0f, 0f)
+            Matrix.rotateM(shM, 0, side * -5f, 0f, 0f, 1f) // natural relaxed hang away from hips
+
+            // Upper arm tapered capsule
+            val uaM = FloatArray(16)
+            Matrix.translateM(uaM, 0, shM, 0, 0f, -0.14f * hs, 0f)
+            drawAt(uaM, capsuleMesh, 0.125f * bs, 0.30f * hs, 0.115f * bs, topCol)
+
+            // Elbow joint + forearm
+            val elM = FloatArray(16)
+            Matrix.translateM(elM, 0, shM, 0, 0f, -0.28f * hs, 0f)
+            val foreColor = if (isShortSleeve) skinCol else topCol
+            drawAt(elM, sphereMesh, 0.098f * bs, 0.098f * hs, 0.098f * bs, foreColor)
+            Matrix.rotateM(elM, 0, elbowBend, 1f, 0f, 0f)
+
+            val faM = FloatArray(16)
+            Matrix.translateM(faM, 0, elM, 0, 0f, -0.135f * hs, 0f)
+            drawAt(faM, capsuleMesh, 0.10f * bs, 0.29f * hs, 0.095f * bs, foreColor)
+
+            // Wrist watch accessory
+            if (armIdx == 0 && accessory == "watch" && showFineDetail) {
+                val wM = FloatArray(16)
+                Matrix.translateM(wM, 0, elM, 0, 0f, -0.23f * hs, 0f)
+                drawAt(wM, cylinderMesh, 0.092f * bs, 0.032f * hs, 0.092f * bs, 0xFF1F252C.toInt(), spec = 0.85f)
+            }
+
+            // Sculpted Palm + Articulated Fingers
+            val palmM = FloatArray(16)
+            Matrix.translateM(palmM, 0, elM, 0, 0f, -0.285f * hs, 0f)
+            drawAt(palmM, roundedBoxMesh, 0.072f * bs, 0.088f * hs, 0.044f * bs, skinCol)
+            if (showFineDetail) {
+                for (f in 0..3) {
+                    val fx = (f - 1.5f) * 0.017f * bs
+                    val fLen = if (f == 1 || f == 2) 0.068f else 0.056f
+                    val fM = FloatArray(16)
+                    Matrix.translateM(fM, 0, palmM, 0, fx, -0.06f * hs, 0f)
+                    drawAt(fM, capsuleMesh, 0.018f * bs, fLen * hs, 0.018f * bs, skinCol)
+                }
+                // Thumb slightly angled
+                val thM = FloatArray(16)
+                Matrix.translateM(thM, 0, palmM, 0, side * -0.04f * bs, -0.01f * hs, -0.018f * bs)
+                Matrix.rotateM(thM, 0, side * 32f, 0f, 0f, 1f)
+                drawAt(thM, capsuleMesh, 0.022f * bs, 0.052f * hs, 0.022f * bs, skinCol)
+            }
+        }
+
+        // Flowing Egyptian Abaya / Galabeya OR Articulated 2-segment Legs (Hip -> Thigh -> Knee -> Calf -> Shoe!)
+        if (style == OutfitStyle.ABAYA || style == OutfitStyle.GALABEYA) {
+            val skirtM = FloatArray(16)
+            Matrix.translateM(skirtM, 0, pelvisM, 0, 0f, -0.36f * hs, 0f)
+            if (isSitting) Matrix.rotateM(skirtM, 0, 32f, 1f, 0f, 0f)
+            drawAt(skirtM, dressMesh, 0.56f * bs, 0.92f * hs, 0.44f * bs, topCol, spec = 0.08f)
+            // Subtle shoes peeking at hem
+            for (side in listOf(-1f, 1f)) {
+                val strideOff = if (isMoving && !isSitting) sin(stridePhase + (if (side > 0) Math.PI.toFloat() else 0f)) * 0.14f else 0f
+                val footM = FloatArray(16)
+                Matrix.translateM(footM, 0, baseM, 0, side * 0.11f * bs, 0.055f * hs, -0.04f + strideOff)
+                drawAt(footM, roundedBoxMesh, 0.12f * bs, 0.095f * hs, 0.25f * hs, shoeCol)
+            }
+        } else {
+            for (legIdx in 0..1) {
+                val side = if (legIdx == 0) -1f else 1f
+                val phase = if (legIdx == 0) stridePhase else stridePhase + PI.toFloat()
+                val hipRot = when {
+                    isSitting -> -84f
+                    isAirborne -> if (legIdx == 0) -28f else 18f
+                    else -> -sin(phase) * amp
+                }
+                // Authentic knee bend backward only during forward lift/swing (prevents stiff robot legs!)
+                val swingLift = kotlin.math.max(0f, cos(phase))
+                val kneeBend = when {
+                    isSitting -> 86f
+                    isAirborne -> if (legIdx == 0) 42f else 22f
+                    isRunning -> 12f + swingLift * 62f
+                    isMoving -> 6f + swingLift * 36f
+                    else -> 0f
+                }
+
+                val hipM = FloatArray(16)
+                Matrix.translateM(hipM, 0, pelvisM, 0, side * 0.11f * bs, -0.04f * hs, 0f)
+                Matrix.rotateM(hipM, 0, hipRot, 1f, 0f, 0f)
+
+                // Thigh tapered capsule
+                val thM = FloatArray(16)
+                Matrix.translateM(thM, 0, hipM, 0, 0f, -0.22f * hs, 0f)
+                drawAt(thM, capsuleMesh, 0.185f * bs, 0.48f * hs, 0.165f * bs, pantsCol)
+
+                // Knee joint + slender Calf
+                val knM = FloatArray(16)
+                Matrix.translateM(knM, 0, hipM, 0, 0f, -0.44f * hs, 0f)
+                drawAt(knM, sphereMesh, 0.135f * bs, 0.135f * hs, 0.135f * bs, pantsCol)
+                Matrix.rotateM(knM, 0, kneeBend, 1f, 0f, 0f)
+
+                val cfM = FloatArray(16)
+                Matrix.translateM(cfM, 0, knM, 0, 0f, -0.21f * hs, 0f)
+                drawAt(cfM, capsuleMesh, 0.145f * bs, 0.46f * hs, 0.13f * bs, pantsCol)
+
+                // Rounded anatomical Sneaker / Shoe at ankle
+                val shM = FloatArray(16)
+                Matrix.translateM(shM, 0, knM, 0, 0f, -0.44f * hs, -0.06f * hs)
+                drawAt(shM, roundedBoxMesh, 0.125f * bs, 0.095f * hs, 0.275f * hs, shoeCol, spec = 0.25f)
+            }
+        }
     }
 
     private fun drawApartmentInterior(st: GameUiState, atm: AtmosphereLighting) {
@@ -1146,6 +1709,66 @@ class HekayatGLRenderer(
         if (FurnitureType.BOOKSHELF in furn) {
             drawSolid(boxMesh, ix - 5.9f, 1.15f, iz - 1.2f, 0.55f, 2.2f, 2.1f, 0f, 0xFF5D3A24.toInt())
         }
+    }
+
+    private fun drawCafeInterior(st: GameUiState, atm: AtmosphereLighting) {
+        val ix = EgyptianWorldData.CAFE_INTERIOR_X
+        val iz = EgyptianWorldData.CAFE_INTERIOR_Z
+        val w = EgyptianWorldData.CAFE_INTERIOR_HALF_W * 2f
+        val d = EgyptianWorldData.CAFE_INTERIOR_HALF_D * 2f
+        val h = 3.8f
+
+        // Warm patterned Egyptian cafe tile floor
+        drawTextured(planeMesh, textures.plazaTile, ix, 0f, iz, w, 1f, d, 0f, 0f, 0f, 0xFFD9C7A6.toInt(), uvX = 5f, uvY = 4f)
+        // Cream & dark-wood dado walls
+        drawSolid(boxMesh, ix, h * 0.5f, iz - d * 0.5f, w, h, 0.25f, 0f, 0xFFE6D4B7.toInt())
+        drawSolid(boxMesh, ix, 0.72f, iz - d * 0.5f + 0.14f, w, 1.44f, 0.08f, 0f, 0xFF4E311D.toInt())
+        drawSolid(boxMesh, ix, h * 0.5f, iz + d * 0.5f, w, h, 0.25f, 0f, 0xFFE0CCA9.toInt())
+        drawSolid(boxMesh, ix - w * 0.5f, h * 0.5f, iz, 0.25f, h, d, 0f, 0xFFDBC6A4.toInt())
+        drawSolid(boxMesh, ix + w * 0.5f, h * 0.5f, iz, 0.25f, h, d, 0f, 0xFFDBC6A4.toInt())
+        drawSolid(planeMesh, ix, h, iz, w, 1f, d, 180f, 0xFFF2E6D0.toInt())
+
+        // Wooden tea counter bar + brass samovar & tea cups at north wall
+        drawSolid(boxMesh, ix, 0.58f, iz - d * 0.5f + 1.25f, 6.2f, 1.16f, 1.1f, 0f, 0xFF5A3720.toInt())
+        drawSolid(cylinderMesh, ix - 1.6f, 1.45f, iz - d * 0.5f + 1.15f, 0.48f, 0.62f, 0.48f, 0f, 0xFFD4A23E.toInt(), specular = 0.85f)
+        drawSolid(boxMesh, ix + 1.2f, 1.28f, iz - d * 0.5f + 1.15f, 1.2f, 0.22f, 0.65f, 0f, 0xFFCFD8DC.toInt())
+
+        // Wall-mounted TV matching Egyptian cafe reference sheet!
+        drawSolid(boxMesh, ix + 3.6f, 2.35f, iz - d * 0.5f + 0.18f, 2.2f, 1.25f, 0.12f, 0f, 0xFF15181E.toInt())
+        drawTextured(signMesh, textures.tvScreen, ix + 3.6f, 2.35f, iz - d * 0.5f + 0.26f, 2.0f, 1.08f, 1f, 0f, 0f, 0f, 0xFFFFFFFF.toInt(), emissive = 0.8f)
+
+        // Framed art on side walls
+        drawSolid(boxMesh, ix - w * 0.5f + 0.16f, 2.2f, iz - 1.2f, 0.08f, 1.1f, 1.5f, 0f, 0xFF3E2617.toInt())
+        drawSolid(boxMesh, ix - w * 0.5f + 0.20f, 2.2f, iz - 1.2f, 0.06f, 0.9f, 1.3f, 0f, 0xFFC59B56.toInt())
+
+        // Warm hanging pendant lamps
+        for (lx in listOf(-2.8f, 0f, 2.8f)) {
+            drawSolid(cylinderMesh, ix + lx, h - 0.5f, iz - 0.4f, 0.06f, 1.0f, 0.06f, 0f, 0xFF222222.toInt())
+            drawSolid(sphereMesh, ix + lx, h - 1.05f, iz - 0.4f, 0.42f, 0.28f, 0.42f, 0f, 0xFFFFD37A.toInt(), emissive = 1.05f)
+        }
+
+        // Wooden cafe tables matching EgyptianWorldData.cafeChairs
+        val tableCenters = listOf(-1.7f to -1.0f, 2.3f to -1.0f, -1.7f to 1.0f, 2.3f to 1.0f)
+        for ((tx, tz) in tableCenters) {
+            drawSolid(boxMesh, ix + tx, 0.72f, iz + tz, 1.15f, 0.10f, 1.15f, 0f, 0xFF6B4226.toInt())
+            drawSolid(cylinderMesh, ix + tx, 0.36f, iz + tz, 0.12f, 0.72f, 0.12f, 0f, 0xFF2B1B11.toInt())
+            // Glass of mint tea on table!
+            drawSolid(cylinderMesh, ix + tx + 0.18f, 0.85f, iz + tz, 0.11f, 0.16f, 0.11f, 0f, 0xFFAA4A24.toInt(), emissive = 0.25f)
+        }
+
+        // Interactive chairs from single source of truth
+        for (ch in EgyptianWorldData.cafeChairs.filter { it.isInsideCafe }) {
+            val isTarget = st.nearbyChairId == ch.id
+            val col = if (isTarget) 0xFFD4A23E.toInt() else 0xFF5A3720.toInt()
+            drawSolid(boxMesh, ch.x, 0.46f, ch.z, 0.50f, 0.08f, 0.50f, ch.facingYaw, col)
+            drawSolid(boxMesh, ch.x - sin(ch.facingYaw) * -0.22f, 0.82f, ch.z - cos(ch.facingYaw) * -0.22f, 0.50f, 0.66f, 0.08f, ch.facingYaw, col)
+            drawSolid(cylinderMesh, ch.x - 0.18f, 0.23f, ch.z - 0.18f, 0.06f, 0.46f, 0.06f, 0f, 0xFF261810.toInt())
+            drawSolid(cylinderMesh, ch.x + 0.18f, 0.23f, ch.z + 0.18f, 0.06f, 0.46f, 0.06f, 0f, 0xFF261810.toInt())
+        }
+
+        // Exit door back out to Shaabi Street
+        drawSolid(boxMesh, ix, 1.2f, iz + d * 0.5f - 0.15f, 1.5f, 2.4f, 0.18f, 0f, 0xFF3E2617.toInt())
+        drawSolid(sphereMesh, ix - 0.5f, 1.15f, iz + d * 0.5f - 0.28f, 0.12f, 0.12f, 0.12f, 0f, 0xFFF4B942.toInt(), emissive = 0.6f)
     }
 
     private fun drawPoliceStationCell(st: GameUiState, atm: AtmosphereLighting) {

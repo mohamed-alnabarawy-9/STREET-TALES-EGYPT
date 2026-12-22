@@ -26,18 +26,20 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.automirrored.rounded.Chat
 import androidx.compose.material.icons.automirrored.rounded.DirectionsRun
 import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.Bedtime
-import androidx.compose.material.icons.rounded.CalendarMonth
+import androidx.compose.material.icons.rounded.Call
+import androidx.compose.material.icons.rounded.CallEnd
 import androidx.compose.material.icons.rounded.Campaign
+import androidx.compose.material.icons.rounded.Chair
+import androidx.compose.material.icons.rounded.Checkroom
 import androidx.compose.material.icons.rounded.DirectionsCar
 import androidx.compose.material.icons.rounded.DoorFront
 import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.Security
@@ -54,17 +56,19 @@ import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -84,8 +88,11 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.data.model.CameraMode
 import com.example.data.model.GameUiState
 import com.example.data.model.InGameModal
+import com.example.data.model.InteractType
+import com.example.data.model.WantedStatus
 import com.example.engine.world.EgyptianWorldData
 import com.example.ui.theme.BrassGold
 import com.example.ui.theme.CairoFontFamily
@@ -94,15 +101,12 @@ import com.example.ui.theme.EmeraldMosque
 import com.example.ui.theme.HudGlass
 import com.example.ui.theme.HudGlassBorder
 import com.example.ui.theme.NileNavy
-import com.example.ui.theme.NileTeal
 import com.example.ui.theme.SandstoneCream
 import com.example.ui.theme.TerracottaAccent
-import kotlin.math.PI
 import kotlin.math.abs
-import kotlin.math.cos
+import kotlin.math.atan2
 import kotlin.math.hypot
 import kotlin.math.roundToInt
-import kotlin.math.sin
 
 @Composable
 fun GameplayHud(
@@ -114,6 +118,8 @@ fun GameplayHud(
     onToggleSprint: () -> Unit,
     onHorn: () -> Unit,
     onEnterExitVehicle: () -> Unit,
+    onToggleVehicleDoor: () -> Unit,
+    onPerformFocusInteract: () -> Unit,
     onEnterExitHome: () -> Unit,
     onSleepAtHome: () -> Unit,
     onTalkNearby: () -> Unit,
@@ -122,12 +128,13 @@ fun GameplayHud(
     onOpenMap: () -> Unit,
     onPause: () -> Unit,
     onToggleMute: () -> Unit,
-    onPayBail: () -> Unit
+    onPayBail: () -> Unit,
+    onAcceptCall: () -> Unit,
+    onDismissCall: () -> Unit
 ) {
     val activeVeh = state.activeVehicle
 
-    // Force physical left/right layout for touch controls (joystick LEFT, actions RIGHT),
-    // while keeping every Arabic text & pill naturally RTL!
+    // Physical LTR layout for touch controls (joystick/wheel LEFT, actions RIGHT), Arabic text naturally RTL
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
         Box(modifier = Modifier.fillMaxSize()) {
 
@@ -143,6 +150,32 @@ fun GameplayHud(
                     }
             )
 
+            // Subtle Center Crosshair Reticle when on foot (crisper in first-person mode)
+            if (activeVeh == null && !state.detention.isDetained && state.activeModal == InGameModal.NONE) {
+                val hasTarget = state.focusPromptType != InteractType.NONE
+                val isFirstPerson = state.cameraMode == CameraMode.FIRST_PERSON
+                Box(
+                    modifier = Modifier.align(Alignment.Center),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Canvas(modifier = Modifier.size(if (isFirstPerson) 24.dp else 18.dp)) {
+                        val c = Offset(size.width / 2f, size.height / 2f)
+                        val dotColor = if (hasTarget) BrassGold else Color(0xCCFFFFFF)
+                        drawCircle(color = Color(0x88000000), radius = if (hasTarget) 6f else 4.2f, center = c)
+                        drawCircle(color = dotColor, radius = if (hasTarget) 4.2f else 2.8f, center = c)
+                        if (isFirstPerson || hasTarget) {
+                            val r = if (hasTarget) 9.5f else 7.5f
+                            drawCircle(
+                                color = dotColor.copy(alpha = 0.72f),
+                                radius = r,
+                                center = c,
+                                style = Stroke(width = 1.6f)
+                            )
+                        }
+                    }
+                }
+            }
+
             // Safe area container for all HUD widgets
             Box(
                 modifier = Modifier
@@ -151,7 +184,7 @@ fun GameplayHud(
                     .navigationBarsPadding()
                     .padding(horizontal = 12.dp, vertical = 8.dp)
             ) {
-                // --- TOP-LEFT: Circular Live Minimap + Cash/Rep + Mission ---
+                // --- TOP-LEFT: Live Minimap + Cash/Rep/District + Mission + Police Banner ---
                 Row(
                     modifier = Modifier.align(Alignment.TopStart),
                     verticalAlignment = Alignment.Top,
@@ -160,15 +193,17 @@ fun GameplayHud(
                     LiveMinimap(
                         state = state,
                         modifier = Modifier
-                            .size(92.dp)
+                            .size(90.dp)
                             .testTag("minimap_button")
                             .clickable(onClick = onOpenMap)
                     )
 
                     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
                         Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                            // Cash + Reputation + Fatigue bar
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
                                 HudPill(
                                     icon = Icons.Rounded.AccountBalanceWallet,
                                     text = "${state.player.cash} ج.م",
@@ -180,8 +215,11 @@ fun GameplayHud(
                                     tint = EmeraldMosque
                                 )
                             }
-                            // District name pill
-                            Surface(color = HudGlass, shape = RoundedCornerShape(10.dp), border = BorderStroke(1.dp, HudGlassBorder)) {
+                            Surface(
+                                color = HudGlass,
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, HudGlassBorder)
+                            ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
@@ -199,21 +237,21 @@ fun GameplayHud(
                                     }
                                     Box(
                                         modifier = Modifier
-                                            .width(44.dp)
+                                            .width(42.dp)
                                             .height(6.dp)
                                             .clip(RoundedCornerShape(3.dp))
                                             .background(Color(0x55FFFFFF))
                                     ) {
+                                        val fillFrac = (1f - (state.player.fatigue / 100f)).coerceIn(0.05f, 1f)
                                         Box(
                                             modifier = Modifier
-                                                .fillMaxSize(fraction = 1f)
-                                                .padding(end = ((state.player.fatigue / 100f) * 44f).dp)
+                                                .width((42f * fillFrac).dp)
+                                                .height(6.dp)
                                                 .background(fatigueColor)
                                         )
                                     }
                                 }
                             }
-                            // Active Mission Banner
                             if (state.activeMission != null) {
                                 Surface(
                                     color = Color(0xD91A2433),
@@ -228,14 +266,13 @@ fun GameplayHud(
                                     )
                                 }
                             }
-                            // Police pursuit / investigation warning banner
                             if (!state.pursuitWarning.isNullOrBlank() && !state.detention.isDetained) {
                                 Surface(
-                                    color = if (state.wantedStatus == com.example.data.model.WantedStatus.BEING_PURSUED) Color(0xE67E1C1C) else Color(0xE61F2C3D),
+                                    color = if (state.wantedStatus == WantedStatus.BEING_PURSUED) Color(0xE67E1C1C) else Color(0xE61F2C3D),
                                     shape = RoundedCornerShape(10.dp),
                                     border = BorderStroke(
                                         1.dp,
-                                        if (state.wantedStatus == com.example.data.model.WantedStatus.BEING_PURSUED) CrimsonAlert else BrassGold
+                                        if (state.wantedStatus == WantedStatus.BEING_PURSUED) CrimsonAlert else BrassGold
                                     )
                                 ) {
                                     Text(
@@ -250,7 +287,7 @@ fun GameplayHud(
                     }
                 }
 
-                // --- TOP-RIGHT: Time/Date/Ramadan Badge + Audio + Pause ---
+                // --- TOP-RIGHT: Date/Time (starts 1 يناير 2027) + Audio + Pause ---
                 Row(
                     modifier = Modifier.align(Alignment.TopEnd),
                     verticalAlignment = Alignment.CenterVertically,
@@ -267,7 +304,7 @@ fun GameplayHud(
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
                             ) {
                                 Icon(
                                     imageVector = if (state.calendar.isNight || state.calendar.currentEvent.isRamadan) Icons.Rounded.Bedtime else Icons.Rounded.WbSunny,
@@ -285,7 +322,11 @@ fun GameplayHud(
                                         color = SandstoneCream
                                     )
                                     Text(
-                                        text = if (state.calendar.currentEvent.isRamadan) "رمضان • ${state.calendar.weekdayName}" else "${state.calendar.weekdayName} ${state.calendar.day} ${state.calendar.monthName}",
+                                        text = if (state.calendar.currentEvent.isRamadan) {
+                                            "رمضان • ${state.calendar.formattedDate}"
+                                        } else {
+                                            "${state.calendar.weekdayName} ${state.calendar.formattedDate}"
+                                        },
                                         style = MaterialTheme.typography.labelSmall,
                                         color = if (state.calendar.currentEvent.isRamadan) BrassGold else Color(0xFFB8C4D4)
                                     )
@@ -308,14 +349,17 @@ fun GameplayHud(
                     )
                 }
 
-                // --- RIGHT EDGE: Quick Feature Rail (Phone, Properties, Vehicles, Jobs, Relations, Camera) ---
+                // --- RIGHT EDGE: Quick Feature Rail ---
                 Column(
                     modifier = Modifier.align(Alignment.CenterEnd),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
                     horizontalAlignment = Alignment.End
                 ) {
                     RailIconButton(Icons.Rounded.PhoneAndroid, "الهاتف", "rail_phone", state.unreadMessageCount) {
                         onOpenModal(InGameModal.PHONE)
+                    }
+                    RailIconButton(Icons.Rounded.Checkroom, "الملابس والدولاب", "rail_wardrobe", 0) {
+                        onOpenModal(InGameModal.WARDROBE)
                     }
                     RailIconButton(Icons.Rounded.Store, "الممتلكات", "rail_properties", 0) {
                         onOpenModal(InGameModal.PROPERTIES)
@@ -335,6 +379,79 @@ fun GameplayHud(
                     RailIconButton(Icons.Rounded.Videocam, "تبديل الكاميرا", "rail_camera", 0, onCycleCamera)
                 }
 
+                // --- INCOMING CALL BANNER (top-center when active) ---
+                AnimatedVisibility(
+                    visible = state.activeCall != null && state.activeModal == InGameModal.NONE,
+                    enter = fadeIn(),
+                    exit = fadeOut(),
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = 6.dp)
+                ) {
+                    val call = state.activeCall
+                    if (call != null) {
+                        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+                            Surface(
+                                color = Color(0xF2101A28),
+                                shape = RoundedCornerShape(18.dp),
+                                border = BorderStroke(1.5.dp, EmeraldMosque),
+                                modifier = Modifier
+                                    .width(340.dp)
+                                    .testTag("incoming_call_card")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "مكالمة واردة • ${call.callerName}",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = BrassGold,
+                                            fontSize = 13.sp
+                                        )
+                                        Text(
+                                            text = if (call.accepted) call.message else call.callerRole,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = SandstoneCream
+                                        )
+                                    }
+                                    Spacer(Modifier.width(8.dp))
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        if (!call.accepted) {
+                                            Surface(
+                                                color = EmeraldMosque,
+                                                shape = CircleShape,
+                                                modifier = Modifier
+                                                    .size(48.dp)
+                                                    .testTag("btn_accept_call")
+                                                    .clickable(onClick = onAcceptCall)
+                                            ) {
+                                                Box(contentAlignment = Alignment.Center) {
+                                                    Icon(Icons.Rounded.Call, contentDescription = "قبول المكالمة", tint = Color.White, modifier = Modifier.size(22.dp))
+                                                }
+                                            }
+                                        }
+                                        Surface(
+                                            color = CrimsonAlert,
+                                            shape = CircleShape,
+                                            modifier = Modifier
+                                                .size(48.dp)
+                                                .testTag("btn_dismiss_call")
+                                                .clickable(onClick = onDismissCall)
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                Icon(Icons.Rounded.CallEnd, contentDescription = "إنهاء أو رفض المكالمة", tint = Color.White, modifier = Modifier.size(22.dp))
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
                 // --- CENTER-TOP TOAST NOTIFICATION ---
                 AnimatedVisibility(
                     visible = state.toast != null,
@@ -342,7 +459,7 @@ fun GameplayHud(
                     exit = fadeOut(),
                     modifier = Modifier
                         .align(Alignment.TopCenter)
-                        .padding(top = 54.dp)
+                        .padding(top = if (state.activeCall != null) 78.dp else 54.dp)
                 ) {
                     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
                         Surface(
@@ -360,7 +477,7 @@ fun GameplayHud(
                     }
                 }
 
-                // --- BOTTOM-LEFT: Virtual Joystick (on foot) OR Steering Arrows (driving) ---
+                // --- BOTTOM-LEFT: Virtual Joystick (on foot) OR Circular Self-Centering Steering Wheel (driving) ---
                 if (activeVeh == null) {
                     VirtualJoystick(
                         modifier = Modifier
@@ -370,41 +487,38 @@ fun GameplayHud(
                         onMove = onMoveJoystick
                     )
                 } else {
-                    var leftHeld by remember { mutableStateOf(false) }
-                    var rightHeld by remember { mutableStateOf(false) }
                     var gasHeld by remember { mutableStateOf(false) }
                     var brakeHeld by remember { mutableStateOf(false) }
+                    var handbrakeHeld by remember { mutableStateOf(false) }
+                    var steerValue by remember { mutableFloatStateOf(0f) }
 
                     fun pushDrive() {
                         val throttle = (if (gasHeld) 1f else 0f) + (if (brakeHeld) -1f else 0f)
-                        val steer = (if (rightHeld) 1f else 0f) + (if (leftHeld) -1f else 0f)
-                        onDriveControls(throttle, steer, false)
+                        onDriveControls(throttle, steerValue, handbrakeHeld)
                     }
 
-                    Row(
+                    VirtualSteeringWheel(
                         modifier = Modifier
                             .align(Alignment.BottomStart)
-                            .padding(start = 10.dp, bottom = 10.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        HoldActionCircle(Icons.AutoMirrored.Rounded.ArrowBack, "يسار", "drive_left", 62.dp) {
-                            leftHeld = it; pushDrive()
+                            .padding(start = 8.dp, bottom = 4.dp)
+                            .testTag("virtual_steering_wheel"),
+                        onSteerChanged = {
+                            steerValue = it
+                            pushDrive()
                         }
-                        HoldActionCircle(Icons.AutoMirrored.Rounded.ArrowForward, "يمين", "drive_right", 62.dp) {
-                            rightHeld = it; pushDrive()
-                        }
-                    }
+                    )
 
-                    // Bottom-center Speedometer Gauge
+                    // Bottom-center Speedometer Gauge + Damage Bar
                     SpeedometerGauge(
                         kmh = (abs(activeVeh.speed) * 3.6f).roundToInt(),
                         vehicleName = activeVeh.type.arabicName,
+                        damageLevel = activeVeh.damageLevel,
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
                             .padding(bottom = 8.dp)
                     )
 
-                    // Bottom-right Driving Pedals + Horn + Exit
+                    // Bottom-right Driving Pedals + Horn + Door + Exit
                     Column(
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
@@ -413,21 +527,35 @@ fun GameplayHud(
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (activeVeh.type.hasDoors) {
+                                ActionChipButton(
+                                    icon = Icons.Rounded.DoorFront,
+                                    label = if (activeVeh.doorOpen) "إغلاق الباب" else "فتح الباب",
+                                    tag = "drive_door",
+                                    onClick = onToggleVehicleDoor
+                                )
+                            }
                             ActionChipButton(Icons.Rounded.Campaign, "كلاكس", "drive_horn", onHorn)
                             ActionChipButton(Icons.Rounded.DoorFront, "نزول", "drive_exit", onEnterExitVehicle, highlight = true)
                         }
-                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.Bottom) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.Bottom
+                        ) {
+                            HoldPedalButton("يدوي", TerracottaAccent, 52.dp, 54.dp, "drive_handbrake") {
+                                handbrakeHeld = it; pushDrive()
+                            }
                             HoldPedalButton("فرامل", CrimsonAlert, 58.dp, 64.dp, "drive_brake") {
                                 brakeHeld = it; pushDrive()
                             }
-                            HoldPedalButton("بنزين", EmeraldMosque, 62.dp, 88.dp, "drive_gas") {
+                            HoldPedalButton("بنزين", EmeraldMosque, 64.dp, 88.dp, "drive_gas") {
                                 gasHeld = it; pushDrive()
                             }
                         }
                     }
                 }
 
-                // --- BOTTOM-RIGHT: On-Foot Context Action Buttons ---
+                // --- BOTTOM-RIGHT: On-Foot Contextual Interaction Prompts + Sprint/Jump ---
                 if (activeVeh == null) {
                     Column(
                         modifier = Modifier
@@ -436,20 +564,41 @@ fun GameplayHud(
                         horizontalAlignment = Alignment.End,
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        // Context-sensitive interaction pill!
+                        // Primary crosshair focus prompt (only shown when player looks at & is close to a real object!)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            if (state.canExitHome) {
-                                ActionChipButton(Icons.Rounded.Bedtime, "نوم", "btn_sleep_home", onSleepAtHome, highlight = true)
-                                ActionChipButton(Icons.Rounded.DoorFront, "خروج", "btn_exit_home", onEnterExitHome, highlight = true)
+                            if (state.focusPromptType != InteractType.NONE && !state.focusPromptLabel.isNullOrBlank()) {
+                                val icon = when (state.focusPromptType) {
+                                    InteractType.NPC_TALK -> Icons.AutoMirrored.Rounded.Chat
+                                    InteractType.HOME_ENTER, InteractType.HOME_EXIT,
+                                    InteractType.CAFE_ENTER, InteractType.CAFE_EXIT,
+                                    InteractType.VEHICLE_DOOR -> Icons.Rounded.DoorFront
+                                    InteractType.CAFE_CHAIR_SIT, InteractType.CAFE_CHAIR_STAND -> Icons.Rounded.Chair
+                                    InteractType.VEHICLE_ENTER -> Icons.Rounded.DirectionsCar
+                                    InteractType.VEHICLE_LOCKED_NOT_OWNED -> Icons.Rounded.Lock
+                                    InteractType.CLOTHES_SHOP -> Icons.Rounded.Checkroom
+                                    InteractType.NONE -> Icons.Rounded.Home
+                                }
+                                val isLocked = state.focusPromptType == InteractType.VEHICLE_LOCKED_NOT_OWNED
+                                ActionChipButton(
+                                    icon = icon,
+                                    label = state.focusPromptLabel,
+                                    tag = "btn_focus_interact",
+                                    onClick = onPerformFocusInteract,
+                                    highlight = !isLocked
+                                )
+                            } else {
+                                // Quick fallback controls inside home for sleeping/exiting
+                                if (state.canExitHome) {
+                                    ActionChipButton(Icons.Rounded.Bedtime, "نوم", "btn_sleep_home", onSleepAtHome, highlight = true)
+                                    ActionChipButton(Icons.Rounded.DoorFront, "خروج", "btn_exit_home", onEnterExitHome, highlight = true)
+                                } else if (state.canEnterHome) {
+                                    ActionChipButton(Icons.Rounded.Home, "دخول الشقة", "btn_enter_home", onEnterExitHome, highlight = true)
+                                } else if (state.nearbyNpcId != null) {
+                                    ActionChipButton(Icons.AutoMirrored.Rounded.Chat, "تحدث", "btn_talk_npc", onTalkNearby, highlight = true)
+                                }
                             }
-                            if (state.canEnterHome) {
-                                ActionChipButton(Icons.Rounded.Home, "دخول الشقة", "btn_enter_home", onEnterExitHome, highlight = true)
-                            }
-                            if (state.nearbyVehicleId != null) {
-                                ActionChipButton(Icons.Rounded.DirectionsCar, "ركوب", "btn_enter_vehicle", onEnterExitVehicle, highlight = true)
-                            }
-                            if (state.nearbyNpcId != null) {
-                                ActionChipButton(Icons.AutoMirrored.Rounded.Chat, "تحدث", "btn_talk_npc", onTalkNearby, highlight = true)
+                            if (state.canExitHome && state.focusPromptType != InteractType.NONE) {
+                                ActionChipButton(Icons.Rounded.Bedtime, "نوم", "btn_sleep_home", onSleepAtHome, highlight = false)
                             }
                         }
 
@@ -472,7 +621,8 @@ fun GameplayHud(
                         }
                     }
                 }
-                // --- DETENTION OVERLAY CARD (shown clearly inside holding cell!) ---
+
+                // --- DETENTION OVERLAY CARD ---
                 if (state.detention.isDetained) {
                     val det = state.detention
                     val progress = if (det.totalSeconds > 0f) (1f - (det.remainingSeconds / det.totalSeconds)).coerceIn(0f, 1f) else 0f
@@ -551,6 +701,104 @@ fun GameplayHud(
     }
 }
 
+/**
+ * Circular virtual steering wheel that rotates smoothly under touch drag
+ * and gradually self-centers back to 0° when released!
+ */
+@Composable
+private fun VirtualSteeringWheel(
+    modifier: Modifier,
+    onSteerChanged: (Float) -> Unit
+) {
+    val maxAngleDeg = 135f
+    var wheelAngleDeg by remember { mutableFloatStateOf(0f) }
+    var isDragging by remember { mutableStateOf(false) }
+    var lastTouchAngleDeg by remember { mutableFloatStateOf(0f) }
+
+    // Gradual realistic self-centering spring when released
+    LaunchedEffect(isDragging) {
+        if (!isDragging) {
+            var lastNs = 0L
+            while (abs(wheelAngleDeg) > 0.6f) {
+                val frameNs = withFrameNanos { it }
+                if (lastNs != 0L) {
+                    val dt = ((frameNs - lastNs) / 1_000_000_000f).coerceIn(0.005f, 0.05f)
+                    val returnRate = (dt * 7.5f).coerceAtMost(1f)
+                    wheelAngleDeg *= (1f - returnRate)
+                    onSteerChanged((wheelAngleDeg / maxAngleDeg).coerceIn(-1f, 1f))
+                }
+                lastNs = frameNs
+            }
+            wheelAngleDeg = 0f
+            onSteerChanged(0f)
+        }
+    }
+
+    Box(
+        modifier = modifier
+            .size(134.dp)
+            .clip(CircleShape)
+            .pointerInput(Unit) {
+                val center = Offset(size.width / 2f, size.height / 2f)
+                detectDragGestures(
+                    onDragStart = { start ->
+                        isDragging = true
+                        lastTouchAngleDeg = Math.toDegrees(atan2((start.y - center.y).toDouble(), (start.x - center.x).toDouble())).toFloat()
+                    },
+                    onDragEnd = { isDragging = false },
+                    onDragCancel = { isDragging = false },
+                    onDrag = { change, _ ->
+                        change.consume()
+                        val pos = change.position
+                        val curDeg = Math.toDegrees(atan2((pos.y - center.y).toDouble(), (pos.x - center.x).toDouble())).toFloat()
+                        var delta = curDeg - lastTouchAngleDeg
+                        while (delta > 180f) delta -= 360f
+                        while (delta < -180f) delta += 360f
+                        lastTouchAngleDeg = curDeg
+                        wheelAngleDeg = (wheelAngleDeg + delta).coerceIn(-maxAngleDeg, maxAngleDeg)
+                        onSteerChanged((wheelAngleDeg / maxAngleDeg).coerceIn(-1f, 1f))
+                    }
+                )
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize().padding(6.dp)) {
+            val c = Offset(size.width / 2f, size.height / 2f)
+            val r = size.minDimension / 2f - 6f
+
+            // Subtle backing ring
+            drawCircle(color = Color(0x660E1824), radius = r + 6f, center = c)
+
+            rotate(degrees = wheelAngleDeg, pivot = c) {
+                // Outer leather steering rim
+                drawCircle(color = Color(0xFF1F2630), radius = r, center = c, style = Stroke(width = 16f))
+                drawCircle(color = Color(0xFF3E4959), radius = r, center = c, style = Stroke(width = 2.5f))
+
+                // Red top-center alignment stripe
+                drawArc(
+                    color = CrimsonAlert,
+                    startAngle = -100f,
+                    sweepAngle = 20f,
+                    useCenter = false,
+                    topLeft = Offset(c.x - r, c.y - r),
+                    size = Size(r * 2f, r * 2f),
+                    style = Stroke(width = 16f, cap = StrokeCap.Butt)
+                )
+
+                // Three sporty spokes
+                drawLine(Color(0xFF2C3542), c, Offset(c.x - r * 0.92f, c.y + r * 0.14f), strokeWidth = 12f, cap = StrokeCap.Round)
+                drawLine(Color(0xFF2C3542), c, Offset(c.x + r * 0.92f, c.y + r * 0.14f), strokeWidth = 12f, cap = StrokeCap.Round)
+                drawLine(Color(0xFF2C3542), c, Offset(c.x, c.y + r * 0.94f), strokeWidth = 14f, cap = StrokeCap.Round)
+
+                // Center horn boss with brass emblem
+                drawCircle(color = Color(0xFF1B2330), radius = r * 0.30f, center = c)
+                drawCircle(color = BrassGold, radius = r * 0.30f, center = c, style = Stroke(width = 2.5f))
+                drawCircle(color = BrassGold, radius = r * 0.11f, center = c)
+            }
+        }
+    }
+}
+
 @Composable
 private fun LiveMinimap(state: GameUiState, modifier: Modifier) {
     Box(
@@ -564,49 +812,56 @@ private fun LiveMinimap(state: GameUiState, modifier: Modifier) {
             val h = size.height
             val cx = w / 2f
             val cy = h / 2f
-            val scale = 0.72f // pixels per meter
+            val scale = 0.56f // slightly wider view showing Nile bridge & Haram road cues
             val px = state.player.x
             val pz = state.player.z
 
-            // Nile river shoreline band
-            val riverY = cy + (EgyptianWorldData.NILE_WATER_START_Z - pz) * scale
-            if (riverY > 0f) {
+            // Nile river channel band
+            val riverTop = cy + (EgyptianWorldData.NILE_WATER_END_Z - pz) * scale
+            val riverBot = cy + (EgyptianWorldData.NILE_WATER_START_Z - pz) * scale
+            if (riverBot > 0f && riverTop < h) {
                 drawRect(
                     color = Color(0xFF1D6E8C),
-                    topLeft = Offset(0f, 0f),
-                    size = Size(w, riverY.coerceAtMost(h))
+                    topLeft = Offset(0f, riverTop.coerceAtLeast(0f)),
+                    size = Size(w, (riverBot.coerceAtMost(h) - riverTop.coerceAtLeast(0f)).coerceAtLeast(1f))
                 )
             }
 
-            // Roads
+            // Roads (narrow alleys rendered thin amber-brown)
             for (r in EgyptianWorldData.roads) {
                 val left = cx + (r.x1 - px) * scale
                 val right = cx + (r.x2 - px) * scale
                 val top = cy + (r.z1 - pz) * scale
                 val bot = cy + (r.z2 - pz) * scale
                 drawRect(
-                    color = Color(0xFF424A56),
+                    color = if (r.isNarrowAlley) Color(0xFF9C7A54) else Color(0xFF424A56),
                     topLeft = Offset(left, top),
                     size = Size((right - left).coerceAtLeast(1f), (bot - top).coerceAtLeast(1f))
                 )
             }
 
-            // Buildings
+            // Buildings (pyramids warm gold-sand)
             for (b in EgyptianWorldData.buildings) {
                 val bx = cx + (b.x - b.width * 0.5f - px) * scale
                 val bz = cy + (b.z - b.depth * 0.5f - pz) * scale
+                val bColor = when {
+                    b.isEnterableHome -> BrassGold
+                    b.isEnterableCafe -> EmeraldMosque
+                    b.style == com.example.data.model.BuildingStyle.PYRAMID_GREAT -> Color(0xFFD6B26E)
+                    else -> Color(0xFF7D7466)
+                }
                 drawRect(
-                    color = if (b.isEnterableHome) BrassGold else Color(0xFF7D7466),
+                    color = bColor,
                     topLeft = Offset(bx, bz),
                     size = Size((b.width * scale).coerceAtLeast(2f), (b.depth * scale).coerceAtLeast(2f))
                 )
             }
 
-            // CCTV cameras (subtle amber dots)
+            // CCTV cameras
             for (cam in EgyptianWorldData.cctvCameras) {
                 val kx = cx + (cam.x - px) * scale
                 val kz = cy + (cam.z - pz) * scale
-                drawCircle(color = Color(0xFFFFB703), radius = 2.0f, center = Offset(kx, kz))
+                drawCircle(color = Color(0xFFFFB703), radius = 1.8f, center = Offset(kx, kz))
             }
 
             // NPCs & Police Officers
@@ -614,7 +869,7 @@ private fun LiveMinimap(state: GameUiState, modifier: Modifier) {
                 val nx = cx + (n.x - px) * scale
                 val nz = cy + (n.z - pz) * scale
                 val dotColor = if (n.isPoliceOfficer) Color(0xFF3A86FF) else Color(0xFF5CE1E6)
-                drawCircle(color = dotColor, radius = if (n.isPoliceOfficer) 3.4f else 2.6f, center = Offset(nx, nz))
+                drawCircle(color = dotColor, radius = if (n.isPoliceOfficer) 3.2f else 2.4f, center = Offset(nx, nz))
             }
 
             // Mission beacon
@@ -687,11 +942,16 @@ private fun VirtualJoystick(
 }
 
 @Composable
-private fun SpeedometerGauge(kmh: Int, vehicleName: String, modifier: Modifier) {
+private fun SpeedometerGauge(
+    kmh: Int,
+    vehicleName: String,
+    damageLevel: Float,
+    modifier: Modifier
+) {
     Surface(
         color = HudGlass,
         shape = RoundedCornerShape(18.dp),
-        border = BorderStroke(1.5.dp, BrassGold),
+        border = BorderStroke(1.5.dp, if (damageLevel > 0.5f) CrimsonAlert else BrassGold),
         modifier = modifier
     ) {
         Row(
@@ -728,7 +988,12 @@ private fun SpeedometerGauge(kmh: Int, vehicleName: String, modifier: Modifier) 
             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
                 Column {
                     Text(vehicleName, style = MaterialTheme.typography.labelLarge, color = BrassGold)
-                    Text("كم / س", style = MaterialTheme.typography.labelSmall, color = SandstoneCream)
+                    val statusText = if (damageLevel > 0.12f) "كم / س • ضرر ${(damageLevel * 100).roundToInt()}%" else "كم / س"
+                    Text(
+                        statusText,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (damageLevel > 0.4f) CrimsonAlert else SandstoneCream
+                    )
                 }
             }
         }
@@ -783,10 +1048,10 @@ private fun RailIconButton(
         Box(contentAlignment = Alignment.Center) {
             if (badgeCount > 0) {
                 BadgedBox(badge = { Badge(containerColor = CrimsonAlert) { Text("$badgeCount") } }) {
-                    Icon(icon, contentDescription = desc, tint = BrassGold, modifier = Modifier.size(21.dp))
+                    Icon(icon, contentDescription = desc, tint = BrassGold, modifier = Modifier.size(20.dp))
                 }
             } else {
-                Icon(icon, contentDescription = desc, tint = BrassGold, modifier = Modifier.size(21.dp))
+                Icon(icon, contentDescription = desc, tint = BrassGold, modifier = Modifier.size(20.dp))
             }
         }
     }
@@ -843,40 +1108,6 @@ private fun ActionChipButton(
                 Spacer(Modifier.width(6.dp))
                 Text(label, style = MaterialTheme.typography.labelLarge, color = if (highlight) NileNavy else SandstoneCream)
             }
-        }
-    }
-}
-
-@Composable
-private fun HoldActionCircle(
-    icon: ImageVector,
-    desc: String,
-    tag: String,
-    size: androidx.compose.ui.unit.Dp,
-    onPressChanged: (Boolean) -> Unit
-) {
-    var pressed by remember { mutableStateOf(false) }
-    Surface(
-        color = if (pressed) BrassGold else HudGlass,
-        shape = CircleShape,
-        border = BorderStroke(1.5.dp, HudGlassBorder),
-        modifier = Modifier
-            .size(size)
-            .testTag(tag)
-            .pointerInput(Unit) {
-                detectTapGestures(
-                    onPress = {
-                        pressed = true
-                        onPressChanged(true)
-                        tryAwaitRelease()
-                        pressed = false
-                        onPressChanged(false)
-                    }
-                )
-            }
-    ) {
-        Box(contentAlignment = Alignment.Center) {
-            Icon(icon, contentDescription = desc, tint = if (pressed) NileNavy else SandstoneCream, modifier = Modifier.size(28.dp))
         }
     }
 }

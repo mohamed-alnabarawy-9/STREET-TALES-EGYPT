@@ -4,6 +4,8 @@ import kotlin.math.PI
 
 enum class GameScreen {
     TITLE,
+    NAME_INPUT,
+    LOADING,
     PLAYING,
     PAUSED,
     CHARACTER_CUSTOMIZE,
@@ -22,13 +24,29 @@ enum class InGameModal {
     RELATIONS,
     DIALOGUE,
     FAMILY,
-    JUSTICE
+    JUSTICE,
+    WARDROBE
+}
+
+enum class InteractType {
+    NONE,
+    NPC_TALK,
+    HOME_ENTER,
+    HOME_EXIT,
+    CAFE_ENTER,
+    CAFE_EXIT,
+    CAFE_CHAIR_SIT,
+    CAFE_CHAIR_STAND,
+    VEHICLE_DOOR,
+    VEHICLE_ENTER,
+    VEHICLE_LOCKED_NOT_OWNED,
+    CLOTHES_SHOP
 }
 
 enum class CameraMode(val arabicLabel: String) {
     THIRD_PERSON("منظور ثالث"),
     FIRST_PERSON("منظور أول"),
-    HOOD_DRIVE("كاميرا قيادة")
+    HOOD_DRIVE("كاميرا داخلية")
 }
 
 enum class GraphicsQuality(
@@ -39,17 +57,22 @@ enum class GraphicsQuality(
     val showLanternGlow: Boolean,
     val detailBuildings: Boolean
 ) {
-    LOW("منخفض", 85f, 6, false, false, false),
-    MEDIUM("متوسط", 125f, 10, true, true, true),
-    HIGH("مرتفع", 170f, 14, true, true, true),
-    ULTRA("فائق", 220f, 16, true, true, true)
+    LOW("منخفض", 95f, 10, false, false, false),
+    MEDIUM("متوسط", 145f, 16, true, true, true),
+    HIGH("مرتفع", 200f, 24, true, true, true),
+    ULTRA("فائق", 270f, 30, true, true, true)
 }
 
 enum class District(val arabicName: String) {
-    AL_HUSSAIN_SHAABI("الشارع الشعبي - حي الحسين"),
-    MOSQUE_PLAZA("ميدان المسجد المملوكي"),
-    DOWNTOWN_COMMERCIAL("وسط البلد التجاري"),
-    NILE_CORNICHE("كورنيش النيل (طابع الإسكندرية)"),
+    AL_HUSSAIN_SHAABI("حي الحسين الشعبي - القاهرة"),
+    MOSQUE_PLAZA("ميدان المسجد المملوكي - القاهرة"),
+    DOWNTOWN_COMMERCIAL("وسط البلد - القاهرة"),
+    NILE_CORNICHE("كورنيش النيل - القاهرة"),
+    GIZA_PYRAMIDS("أهرامات الجيزة وأبو الهول"),
+    GIZA_HARAM_ROAD("شارع الهرم - الجيزة"),
+    DELTA_HIGHWAY("الطريق الزراعي السريع"),
+    GHARBIA_TANTA("الغربية - وسط طنطا"),
+    CAFE_INTERIOR("داخل قهوة البركة"),
     PLAYER_HOME_INTERIOR("داخل الشقة الخاصة"),
     POLICE_STATION_CELL("قسم الشرطة - غرفة الاحتجاز")
 }
@@ -94,9 +117,9 @@ data class CctvCamera(
     val x: Float,
     val y: Float,
     val z: Float,
-    val yawRad: Float,      // direction camera faces (0 = -Z)
+    val yawRad: Float,
     val rangeMeters: Float,
-    val fovCos: Float       // cos(halfAngle)
+    val fovCos: Float
 )
 
 data class PoliceReport(
@@ -125,7 +148,7 @@ data class CctvRecording(
     val z: Float,
     val dayStamp: Int,
     val timeLabel: String,
-    val playerClarity: Float, // 0..1
+    val playerClarity: Float,
     val reviewCountdownSec: Float,
     val reviewed: Boolean = false,
     val identifiedPlayer: Boolean = false
@@ -144,33 +167,57 @@ data class DetentionState(
 
 enum class VehicleType(
     val arabicName: String,
-    val maxSpeed: Float,       // m/s (scaled for fun & realism)
+    val maxSpeed: Float,       // m/s
     val acceleration: Float,   // m/s^2
     val brakePower: Float,     // m/s^2
-    val mass: Float,           // affects bounce/inertia
+    val mass: Float,
     val turnRate: Float,       // rad/s
     val length: Float,
     val width: Float,
     val height: Float,
     val buyPrice: Int,
     val basePitchHz: Float,
-    val description: String
+    val description: String,
+    val hasDoors: Boolean = true,
+    val isTwoWheeler: Boolean = false
 ) {
-    SEDAN("سيارة سيدان", 26f, 10.5f, 16f, 1.3f, 2.2f, 4.4f, 1.9f, 1.45f, 12000, 68f, "متوازنة ومريحة لشوارع وسط البلد والكورنيش"),
-    TUK_TUK("توك توك", 15f, 9.0f, 14f, 0.55f, 3.6f, 2.6f, 1.45f, 1.85f, 4500, 95f, "سريع الالتفاف في الحواري والشوارع الشعبية"),
-    MICROBUS("ميكروباص", 20f, 6.8f, 12f, 2.2f, 1.65f, 5.2f, 2.15f, 2.35f, 18000, 52f, "عملي للرحلات والمشاوير الثقيلة"),
-    MOTORCYCLE("تروسيكل / موتوسيكل", 30f, 14.5f, 18f, 0.35f, 3.2f, 2.15f, 0.92f, 1.28f, 6000, 128f, "خفيف وسريع مع كشاف دائري وسوست أمامية وميلان واقعي"),
-    TRUCK("عربية نقل", 17f, 5.2f, 10f, 3.5f, 1.35f, 6.0f, 2.35f, 2.65f, 22000, 44f, "قوية وثقيلة لتوصيل البضائع والمشاريع"),
-    BUS("أتوبيس المدينة", 16f, 4.5f, 9f, 4.8f, 1.15f, 8.6f, 2.55f, 3.05f, 35000, 38f, "أضخم مركبة في الشارع مع صوت محرك ديزل عميق")
+    TUK_TUK("توك توك أسود وأصفر (نوع 1)", 15f, 9.0f, 14f, 0.55f, 3.6f, 2.65f, 1.45f, 1.88f, 4500, 95f, "التوك توك الكلاسيكي باللون الأسود والأصفر وخفيف في الزحمة", hasDoors = false),
+    TUK_TUK_BLUE("توك توك أزرق وأصفر (نوع 2)", 16f, 9.4f, 14.5f, 0.58f, 3.5f, 2.75f, 1.48f, 1.92f, 5200, 98f, "تصميم أمامي عريض ومظلة زرقاء مع كابينة مريحة", hasDoors = false),
+    MICROBUS("ميكروباص خط أزرق (نوع 1)", 21f, 6.8f, 12f, 2.2f, 1.65f, 5.4f, 2.15f, 2.38f, 18000, 52f, "ميكروباص أبيض بخط أزرق وأبواب جرارة للركاب"),
+    PASSENGER_VAN("فان نقل ركاب أحمر (نوع 2)", 22f, 7.4f, 12.5f, 1.9f, 1.9f, 4.9f, 2.05f, 2.18f, 16500, 58f, "مركبة نقل ركاب صغيرة مختلفة بخط أحمر وسقف انسيابي"),
+    MOTORCYCLE("موتوسيكل كلاسيكي أحمر", 30f, 14.5f, 18f, 0.35f, 3.2f, 2.18f, 0.88f, 1.24f, 6000, 128f, "موتوسيكل أحمر بعجلتين وكشاف دائري كروم وميلان طبيعي", hasDoors = false, isTwoWheeler = true),
+    BUS("أتوبيس المدينة", 16f, 4.5f, 9f, 4.8f, 1.15f, 9.2f, 2.55f, 3.10f, 35000, 38f, "أتوبيس نقل عام أزرق وأبيض بمحرك ديزل قوي"),
+    TRUCK("تريلا نقل ثقيل", 15f, 3.9f, 8.5f, 6.0f, 1.02f, 10.6f, 2.6f, 3.55f, 48000, 32f, "رأس تريلا حمراء تجر حاوية زرقاء ضخمة لمشروعات النقل"),
+    SEDAN("سيارة سيدان بيضاء", 26f, 10.5f, 16f, 1.3f, 2.2f, 4.45f, 1.9f, 1.45f, 12000, 68f, "سيدان عائلية بيضاء متوازنة ومريحة لكل الطرق"),
+    SEDAN_SPORT("سيارة سيدان حمراء رياضية", 31f, 12.8f, 17.5f, 1.25f, 2.45f, 4.55f, 1.94f, 1.38f, 21000, 76f, "تصميم رياضي منخفض مع جناح خلفي وثبات أعلى"),
+    SEDAN_EXEC("سيارة سيدان سوداء فاخرة", 28f, 11.2f, 16.5f, 1.55f, 2.05f, 4.85f, 1.96f, 1.48f, 28000, 62f, "سيدان طويلة سوداء فاخرة بلمسات كروم"),
+    HATCHBACK_SILVER("سيارة فضية هاتشباك", 25f, 10.2f, 15.8f, 1.2f, 2.35f, 4.15f, 1.88f, 1.52f, 14500, 71f, "سيارة فضية عملية سهلة الركن والحركة داخل المدينة")
 }
 
 enum class OutfitStyle(val arabicLabel: String) {
+    MECHANIC("سالوبيت أزرق وكاب"),
     CASUAL_HOODIE("كاجوال وهودي"),
     GALABEYA("جلابية مصرية"),
     CLASSIC_SUIT("بدلة رسمية"),
-    MECHANIC("أفرول ورشة"),
-    SPORT("رياضي مريح")
+    SPORT("رياضي مريح"),
+    ABAYA("عباية مصرية محتشمة"),
+    WORK_VEST("سترة عمال وسائقين"),
+    BUTTON_SHIRT("قميص يومي وبنطلون")
 }
+
+data class ClothingItem(
+    val id: String,
+    val name: String,
+    val priceEgp: Int,
+    val outfitStyle: OutfitStyle,
+    val topColorHex: Int,
+    val pantsColorHex: Int,
+    val capColorHex: Int,
+    val shoeColorHex: Int,
+    val hasCap: Boolean,
+    val accessory: String,
+    val description: String
+)
 
 enum class NpcPersonality(val arabicLabel: String) {
     SOCIAL("اجتماعي وودود"),
@@ -200,9 +247,10 @@ enum class JobType(
     val durationHint: String
 ) {
     DELIVERY("توصيل طلبات", "استلم الطلب من مخبز السعادة ووصله للعميل في الميدان أو الكورنيش", 260, "دقيقتان"),
-    TUK_TUK_FARE("مشوار توصيلة", "خد مركبة أو توك توك ووصل الركاب للوجهة المطلوبة", 340, "3 دقائق"),
-    WORKSHOP_REPAIR("مساعد في الورشة", "ساعد الأسطى حسن في فحص وتظبيط المركبات عند الورشة", 420, "تفاعل مباشر"),
-    CAFE_SERVICE("مساعدة في القهوة", "ساعد عم سيد في تحضير الطلبات وتوزيع الشاي والقهوة", 220, "تفاعل سريع")
+    TUK_TUK_FARE("مواصلات ونقل ركاب", "خد مركبتك الخاصة ووصل الركاب للوجهة المطلوبة في القاهرة أو الجيزة", 340, "3 دقائق"),
+    WORKSHOP_REPAIR("العمل في الورشة", "ساعد الأسطى حسن في فحص وتظبيط المركبات عند الورشة", 420, "تفاعل مباشر"),
+    CAFE_SERVICE("العمل في القهوة والمطعم", "ساعد عم سيد في تحضير الطلبات وتوزيع الشاي والقهوة", 220, "تفاعل سريع"),
+    GIZA_FREIGHT("نقل بضائع للجيزة والغربية", "استلم شحنة وتوجه بها عبر الطريق الرئيسي إلى الجيزة أو الغربية", 680, "مشوار طويل")
 }
 
 enum class FurnitureType(
@@ -231,31 +279,44 @@ data class Vec3(val x: Float = 0f, val y: Float = 0f, val z: Float = 0f)
 
 data class PlayerAppearance(
     val name: String = "أحمد",
-    val outfitStyle: OutfitStyle = OutfitStyle.CASUAL_HOODIE,
-    val topColorHex: Int = 0xFF1F2A38.toInt(),
-    val pantsColorHex: Int = 0xFF2F4F75.toInt(),
-    val skinToneHex: Int = 0xFFC6936B.toInt(),
-    val hasCap: Boolean = false,
-    val age: Int = 24
+    val outfitStyle: OutfitStyle = OutfitStyle.MECHANIC,
+    val topColorHex: Int = 0xFF2B8EC9.toInt(),     // Sky-blue t-shirt (reference character!)
+    val pantsColorHex: Int = 0xFF1E3E72.toInt(),   // Dark denim blue overalls (reference character!)
+    val skinToneHex: Int = 0xFFC9956C.toInt(),
+    val hairColorHex: Int = 0xFF1D1814.toInt(),
+    val hairStyleIndex: Int = 0,
+    val shoeColorHex: Int = 0xFFECEFF1.toInt(),    // White sneakers (reference character!)
+    val capColorHex: Int = 0xFFC62828.toInt(),     // Red baseball cap (reference character!)
+    val accessory: String = "none",                // "none", "glasses", "watch"
+    val hasCap: Boolean = true,
+    val age: Int = 24,
+    val hasEnteredName: Boolean = false
 )
 
 data class PlayerState(
-    val x: Float = 0f,
+    val x: Float = -2f,
     val y: Float = 0f,
-    val z: Float = 26f,
-    val yaw: Float = 0f, // radians; 0 faces -Z (toward Mosque/Downtown)
+    val z: Float = 29f,
+    val yaw: Float = 0f,
     val speed: Float = 0f,
     val velocityY: Float = 0f,
     val isGrounded: Boolean = true,
     val isSprinting: Boolean = false,
     val isInsideHome: Boolean = false,
+    val isInsideCafe: Boolean = false,
+    val isSitting: Boolean = false,
+    val seatedChairId: String? = null,
+    val doorAnimTimer: Float = 0f,
+    val talkAnimTimer: Float = 0f,
     val cash: Int = 1800,
     val reputation: Int = 15, // 0..100
-    val fatigue: Float = 10f, // 0..100 (high = tired)
+    val fatigue: Float = 10f,
     val energy: Float = 100f,
     val walkCycle: Float = 0f,
     val currentVehicleId: String? = null,
     val ownedVehicleIds: Set<String> = setOf("veh_tuktuk_1"),
+    val ownedClothingIds: Set<String> = setOf("outfit_starter_overalls", "outfit_casual_tee"),
+    val activeJobType: JobType? = null,
     val appearance: PlayerAppearance = PlayerAppearance(),
     val currentDistrict: District = District.AL_HUSSAIN_SHAABI,
     val partnerNpcId: String? = null,
@@ -278,6 +339,11 @@ data class VehicleEntity(
     val colorHex: Int,
     val accentHex: Int = 0xFF111111.toInt(),
     val isPlayerOwned: Boolean = false,
+    val ownerNpcId: String? = null,
+    val ownerName: String = "",
+    val doorOpen: Boolean = false,
+    val doorOpenProgress: Float = 0f, // 0=closed, 1=open
+    val damageLevel: Float = 0f,      // 0..1
     val isAiTraffic: Boolean = false,
     val trafficLane: Int = 0,
     val trafficDirection: Float = 1f,
@@ -286,6 +352,14 @@ data class VehicleEntity(
     val brakeActive: Boolean = false,
     val suspensionOffset: Float = 0f,
     val isPoliceCar: Boolean = false
+)
+
+data class CafeChair(
+    val id: String,
+    val x: Float,
+    val z: Float,
+    val facingYaw: Float,
+    val isInsideCafe: Boolean = true
 )
 
 data class MemoryEntry(
@@ -321,16 +395,26 @@ data class NpcEntity(
     val canMarry: Boolean = false,
     val isPoliceOfficer: Boolean = false,
     val refusesTrade: Boolean = false,
-    val friendship: Int = 15, // 0..100
-    val trust: Int = 15,      // 0..100
-    val respect: Int = 20,    // 0..100
-    val affection: Int = 0,   // 0..100
+    val friendship: Int = 15,
+    val trust: Int = 15,
+    val respect: Int = 20,
+    val affection: Int = 0,
     val mood: String = "رايق",
     val knowsPlayerName: Boolean = false,
     val memories: List<MemoryEntry> = emptyList(),
     val lastGreetingBubble: String? = null,
     val bubbleTimer: Float = 0f,
-    val isSitting: Boolean = false
+    val isSitting: Boolean = false,
+    val heightScale: Float = 1.0f,
+    val buildScale: Float = 1.0f,
+    val hairColorHex: Int = 0xFF1D1814.toInt(),
+    val hairStyleIndex: Int = 0,
+    val hijabColorHex: Int = 0xFF455A64.toInt(),
+    val shoeColorHex: Int = 0xFF282B30.toInt(),
+    val hasBeard: Boolean = false,
+    val hasMustache: Boolean = false,
+    val crossesStreet: Boolean = false,
+    val crosswalkX: Float = 0f
 )
 
 data class PhoneMessage(
@@ -341,7 +425,17 @@ data class PhoneMessage(
     val timeLabel: String,
     val isFromPlayer: Boolean = false,
     val isRead: Boolean = false,
-    val actionHint: String? = null // e.g., "cafe_invite", "job_offer"
+    val actionHint: String? = null
+)
+
+data class IncomingCall(
+    val id: String,
+    val callerId: String,
+    val callerName: String,
+    val callerRole: String,
+    val message: String,
+    val actionHint: String? = null,
+    val accepted: Boolean = false
 )
 
 data class PropertyInfo(
@@ -368,17 +462,17 @@ data class ActiveMission(
     val rewardCash: Int,
     val rewardRep: Int,
     val phaseLabel: String = "اتجه إلى العلامة الذهبية",
-    val stage: Int = 0 // 0=go to pickup, 1=go to dropoff
+    val stage: Int = 0
 )
 
 data class CalendarState(
-    val day: Int = 14,
-    val month: Int = 3,
-    val year: Int = 2026,
-    val dayOfWeekIndex: Int = 5, // 0=الأحد .. 6=السبت
-    val hour: Float = 16.5f,     // starts at gorgeous Golden Hour 4:30 PM!
+    val day: Int = 1,
+    val month: Int = 1,
+    val year: Int = 2027,
+    val dayOfWeekIndex: Int = 5, // الجمعة 1 يناير 2027
+    val hour: Float = 16.5f,
     val totalDaysElapsed: Int = 1,
-    val ramadanModeOverride: Boolean? = null // lets player test Ramadan decorations anytime or follow calendar
+    val ramadanModeOverride: Boolean? = null
 ) {
     val arabicWeekdays: List<String>
         get() = listOf("الأحد", "الإثنين", "الثلاثاء", "الأربعاء", "الخميس", "الجمعة", "السبت")
@@ -391,7 +485,7 @@ data class CalendarState(
 
     val weekdayName: String get() = arabicWeekdays[dayOfWeekIndex.mod(7)]
     val monthName: String get() = arabicMonths[(month - 1).mod(12)]
-    val dayOfYear: Int get() = ((month - 1) * 30 + day).coerceIn(1, 360)
+    val dayOfYear: Int get() = ((month - 1) * 30 + day).coerceIn(1, 365)
 
     val isNight: Boolean get() = hour < 5.5f || hour >= 18.8f
     val isDuskOrDawn: Boolean get() = (hour in 5.2f..6.8f) || (hour in 17.0f..19.2f)
@@ -403,9 +497,21 @@ data class CalendarState(
             return "%02d:%02d".format(h, m)
         }
 
+    val formattedDate: String get() = "$day $monthName $year"
+
     val currentEvent: SeasonEvent
         get() = when {
             ramadanModeOverride == true -> SeasonEvent.RAMADAN
+            ramadanModeOverride == false -> SeasonEvent.NONE
+            year == 2027 -> when {
+                month == 1 && day == 1 -> SeasonEvent.NEW_YEAR
+                (month == 2 && day >= 8) || (month == 3 && day <= 9) -> SeasonEvent.RAMADAN
+                month == 3 && day in 10..13 -> SeasonEvent.EID_FITR
+                month == 5 && day == 3 -> SeasonEvent.SHAM_EL_NESSIM
+                month == 5 && day in 16..20 -> SeasonEvent.EID_ADHA
+                else -> SeasonEvent.NONE
+            }
+            // Compatibility for historical 2026 calendar assertions
             month == 3 && day in 1..30 -> SeasonEvent.RAMADAN
             month == 4 && day in 1..4 -> SeasonEvent.EID_FITR
             month == 4 && day == 13 -> SeasonEvent.SHAM_EL_NESSIM
@@ -439,18 +545,20 @@ data class DialogueOption(
 
 data class WorldBuildingBox(
     val id: String,
-    val x: Float,       // center X
-    val z: Float,       // center Z
-    val width: Float,   // along X
-    val depth: Float,   // along Z
+    val x: Float,
+    val z: Float,
+    val width: Float,
+    val depth: Float,
     val height: Float,
     val style: BuildingStyle,
     val signType: SignType = SignType.NONE,
-    val signFace: Char = 'S', // 'N','S','E','W'
+    val signFace: Char = 'S',
     val label: String = "",
     val hasAwning: Boolean = false,
     val awningColorHex: Int = 0xFF174A36.toInt(),
     val isEnterableHome: Boolean = false,
+    val isEnterableCafe: Boolean = false,
+    val isClothesShop: Boolean = false,
     val collides: Boolean = true
 )
 
@@ -463,7 +571,11 @@ enum class BuildingStyle {
     MARKET_STALL,
     GAS_STATION_CANOPY,
     PLAYER_BUILDING,
-    KHAN_ARCH
+    KHAN_ARCH,
+    PYRAMID_GREAT,
+    SPHINX_MONUMENT,
+    GHARBIA_SCHOOL,
+    GHARBIA_ARABESQUE
 }
 
 enum class SignType {
@@ -491,13 +603,13 @@ data class LandmarkPin(
     val district: District,
     val x: Float,
     val z: Float,
-    val category: String // "cafe", "mosque", "home", "shop", "workshop", "corniche", "market"
+    val category: String
 )
 
 data class HudToast(val text: String, val id: Long = System.nanoTime())
 
 data class GameUiState(
-    val screen: GameScreen = GameScreen.TITLE,
+    val screen: GameScreen = GameScreen.LOADING,
     val activeModal: InGameModal = InGameModal.NONE,
     val player: PlayerState = PlayerState(),
     val calendar: CalendarState = CalendarState(),
@@ -508,13 +620,23 @@ data class GameUiState(
     val properties: List<PropertyInfo> = emptyList(),
     val ownedFurniture: Set<FurnitureType> = setOf(FurnitureType.ORIENTAL_RUG),
     val messages: List<PhoneMessage> = emptyList(),
+    val activeCall: IncomingCall? = null,
     val activeMission: ActiveMission? = null,
     val dialogue: DialogueSession? = null,
     val nearbyNpcId: String? = null,
     val nearbyVehicleId: String? = null,
     val canEnterHome: Boolean = false,
     val canExitHome: Boolean = false,
+    val canEnterCafe: Boolean = false,
+    val canExitCafe: Boolean = false,
+    val nearbyChairId: String? = null,
+    val canOpenClothesShop: Boolean = false,
     val nearbyInteractionLabel: String? = null,
+    val focusPromptLabel: String? = null,
+    val focusPromptType: InteractType = InteractType.NONE,
+    val focusTargetId: String? = null,
+    val loadingProgress: Float = 0f,
+    val loadingStageLabel: String = "جارٍ تجهيز أحياء القاهرة...",
     val toast: HudToast? = null,
     val hasSavedGame: Boolean = false,
     val isSaving: Boolean = false,
